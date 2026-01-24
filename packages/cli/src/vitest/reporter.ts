@@ -5,7 +5,7 @@
  * reporting across local and remote execution.
  */
 
-import type { Reporter, File, Task, TaskResultPack } from 'vitest'
+import type { Reporter, File, Task, TaskResultPack, TaskMeta } from 'vitest'
 import type { TestResult, AssertionResult } from '@dotdo/tests-core'
 import {
   colorize,
@@ -45,7 +45,7 @@ function sanitizeDuration(duration: number | undefined): number {
 export function convertTaskResult(
   id: string,
   result: { state?: string; duration?: number; errors?: unknown[] },
-  meta?: Record<string, unknown> | null
+  meta?: TaskMeta | null
 ): TestResult | null {
   const state = result.state
   if (!state || state === 'run') return null
@@ -59,7 +59,9 @@ export function convertTaskResult(
   const assertions: AssertionResult[] = []
 
   // Safely extract test name from meta, ensuring it's a non-empty string
-  const metaName = meta?.name
+  // TaskMeta is an empty interface but may contain 'name' at runtime
+  const metaObj = meta as Record<string, unknown> | null | undefined
+  const metaName = metaObj?.name
   const testName = (typeof metaName === 'string' && metaName) ? metaName : id
 
   // Extract error information for failures
@@ -166,8 +168,7 @@ export class TestsDoReporter implements Reporter {
       if (!result?.state || result.state === 'run') continue
 
       // Convert vitest result to tests.do format
-      // Cast meta to unknown first to satisfy TypeScript
-      const testResult = this.convertResult(id, result, meta as unknown as Record<string, unknown>)
+      const testResult = this.convertResult(id, result, meta)
       if (testResult) {
         this.results.push(testResult)
 
@@ -199,7 +200,7 @@ export class TestsDoReporter implements Reporter {
   private convertResult(
     id: string,
     result: { state?: string; duration?: number; errors?: unknown[] },
-    meta?: Record<string, unknown>
+    meta?: TaskMeta
   ): TestResult | null {
     return convertTaskResult(id, result, meta)
   }
@@ -291,7 +292,7 @@ export function createJsonReporter(options: { onResult?: (result: TestResult) =>
     onTaskUpdate: (packs: TaskResultPack[]) => {
       for (const [id, result, meta] of packs) {
         if (!result?.state || result.state === 'run') continue
-        const testResult = convertTaskResult(id, result, meta as unknown as Record<string, unknown>)
+        const testResult = convertTaskResult(id, result, meta)
         if (testResult) {
           results.push(testResult)
           options.onResult?.(testResult)
@@ -321,7 +322,7 @@ export function createTapReporter(options: { onResult?: (result: TestResult) => 
     onTaskUpdate: (packs: TaskResultPack[]) => {
       for (const [id, result, meta] of packs) {
         if (!result?.state || result.state === 'run') continue
-        const testResult = convertTaskResult(id, result, meta as unknown as Record<string, unknown>)
+        const testResult = convertTaskResult(id, result, meta)
         if (testResult) {
           testNumber++
           if (testResult.status === 'passed') {
