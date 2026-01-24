@@ -1462,4 +1462,1059 @@ describe('Test Discovery', () => {
       )
     })
   })
+
+  // ===========================================================================
+  // Error Handling - Network Timeout Errors (tests-gkp)
+  // ===========================================================================
+
+  describe('Error Handling - Network Timeout Errors', () => {
+    /**
+     * These tests document the current behavior where timeout errors
+     * are silently swallowed and empty arrays are returned.
+     *
+     * Expected improvement: Discovery should return error information
+     * to distinguish "no tests found" from "discovery failed due to timeout".
+     */
+
+    it('handles AbortError from AbortSignal.timeout', async () => {
+      // Simulate the DOMException thrown when AbortSignal.timeout fires
+      const abortError = new DOMException('The operation was aborted.', 'AbortError')
+
+      mockFetch.mockRejectedValueOnce(abortError) // QA
+      mockFetch.mockRejectedValueOnce(abortError) // MCP
+      mockFetch.mockRejectedValueOnce(abortError) // RPC Schema
+      mockFetch.mockRejectedValueOnce(abortError) // OpenAPI
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        timeout: 5000,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report that discovery failed due to timeout
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+      // Currently indistinguishable from "no tests found"
+    })
+
+    it('handles TimeoutError (Node.js style)', async () => {
+      // Node.js may throw a different error type for timeouts
+      class TimeoutError extends Error {
+        constructor(message: string) {
+          super(message)
+          this.name = 'TimeoutError'
+        }
+      }
+
+      mockFetch.mockRejectedValueOnce(new TimeoutError('Request timed out'))
+      mockFetch.mockRejectedValueOnce(new TimeoutError('Request timed out'))
+      mockFetch.mockRejectedValueOnce(new TimeoutError('Request timed out'))
+      mockFetch.mockRejectedValueOnce(new TimeoutError('Request timed out'))
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('one endpoint times out while others succeed', async () => {
+      const abortError = new DOMException('The operation was aborted.', 'AbortError')
+
+      // QA endpoint times out
+      mockFetch.mockRejectedValueOnce(abortError)
+      // MCP endpoint succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            tools: [{
+              name: 'tool',
+              tests: [{ name: 'mcp-test', input: {}, expect: { status: 'success' } }],
+            }],
+          },
+        }),
+      })
+      // RPC Schema times out
+      mockFetch.mockRejectedValueOnce(abortError)
+      // OpenAPI endpoint succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          openapi: '3.0.0',
+          info: { title: 'Test API', version: '1.0.0' },
+          paths: {
+            '/test': {
+              get: {
+                'x-tests': [{ name: 'openapi-test', expect: { status: 200 } }],
+              },
+            },
+          },
+        }),
+      })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Should return tests from successful endpoints
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(2)
+      expect(discovered.map(t => t.name)).toContain('mcp-test')
+      expect(discovered.map(t => t.name)).toContain('openapi-test')
+      // FIXME: No indication that 2 endpoints timed out
+    })
+  })
+
+  // ===========================================================================
+  // Error Handling - HTTP Server Errors (tests-gkp)
+  // ===========================================================================
+
+  describe('Error Handling - HTTP 500/502/503 Errors', () => {
+    /**
+     * These tests document the current behavior where HTTP server errors
+     * result in empty arrays being returned silently.
+     *
+     * Expected improvement: Discovery should distinguish between
+     * "no tests found" and "server error during discovery".
+     */
+
+    it('handles HTTP 500 Internal Server Error', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report HTTP 500 errors
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+      // Currently indistinguishable from "no tests found"
+    })
+
+    it('handles HTTP 502 Bad Gateway', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        statusText: 'Bad Gateway',
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 502 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 502 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 502 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report HTTP 502 errors (often indicates upstream issues)
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles HTTP 503 Service Unavailable', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 503 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 503 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 503 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report HTTP 503 errors (service temporarily unavailable)
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles mixed HTTP error codes across endpoints', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+      })
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        statusText: 'Bad Gateway',
+      })
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+      })
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 504,
+        statusText: 'Gateway Timeout',
+      })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should aggregate and report all HTTP errors
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('HTTP 500 on some endpoints while others succeed', async () => {
+      // QA endpoint returns 500
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+      })
+      // MCP endpoint succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            tools: [{
+              name: 'tool',
+              tests: [{ name: 'surviving-test', input: {}, expect: { status: 'success' } }],
+            }],
+          },
+        }),
+      })
+      // RPC Schema returns 503
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+      })
+      // OpenAPI returns 500
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        statusText: 'Internal Server Error',
+      })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Should return tests from successful endpoint
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(1)
+      expect(discovered[0].name).toBe('surviving-test')
+      // FIXME: No indication that 3 endpoints returned server errors
+    })
+  })
+
+  // ===========================================================================
+  // Error Handling - Invalid JSON Responses (tests-gkp)
+  // ===========================================================================
+
+  describe('Error Handling - Invalid JSON Responses', () => {
+    /**
+     * These tests document the current behavior where JSON parse errors
+     * are silently swallowed and empty arrays are returned.
+     *
+     * Expected improvement: Discovery should report JSON parse errors
+     * to help debug malformed API responses.
+     */
+
+    it('handles non-JSON response (HTML error page)', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.reject(new SyntaxError(
+          "Unexpected token '<', \"<!DOCTYPE \"... is not valid JSON"
+        )),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report "endpoint returned HTML instead of JSON"
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles truncated JSON response', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.reject(new SyntaxError(
+          "Unexpected end of JSON input"
+        )),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report "endpoint returned truncated JSON"
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles JSON with wrong root type (string instead of object)', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve('This is not an object'),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles JSON with wrong root type (array instead of object)', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve(['not', 'an', 'object']),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles JSON with wrong root type (number)', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve(42),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles JSON-RPC error response (valid JSON, but error)', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          error: {
+            code: -32601,
+            message: 'Method not found',
+          },
+        }),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report the JSON-RPC error
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles invalid UTF-8 causing JSON parse error', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.reject(new SyntaxError(
+          "Unexpected token '\\xFF' at position 0"
+        )),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+      mockFetch.mockResolvedValueOnce({ ok: false })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+  })
+
+  // ===========================================================================
+  // Error Handling - Partial Endpoint Failures (tests-gkp)
+  // ===========================================================================
+
+  describe('Error Handling - Partial Endpoint Failures', () => {
+    /**
+     * These tests verify that when some endpoints fail, tests from
+     * working endpoints are still returned.
+     *
+     * Expected improvement: Discovery should report which endpoints
+     * failed and why, even when returning partial results.
+     */
+
+    it('returns tests when only QA endpoint succeeds', async () => {
+      // QA succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { tests: [{ id: 'qa-1', name: 'QA Test 1' }] },
+        }),
+      })
+      // MCP fails with network error
+      mockFetch.mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      // RPC Schema returns 404
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 404 })
+      // OpenAPI returns invalid JSON
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.reject(new SyntaxError('Unexpected token')),
+      })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(1)
+      expect(discovered[0].id).toBe('qa-1')
+      // FIXME: Should indicate that 3 endpoints failed
+    })
+
+    it('returns tests when only MCP endpoint succeeds', async () => {
+      // QA fails
+      mockFetch.mockRejectedValueOnce(new Error('Network error'))
+      // MCP succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            tools: [{
+              name: 'tool',
+              tests: [
+                { name: 'mcp-test-1', input: {}, expect: { status: 'success' } },
+                { name: 'mcp-test-2', input: {}, expect: { status: 'success' } },
+              ],
+            }],
+          },
+        }),
+      })
+      // RPC Schema fails
+      mockFetch.mockRejectedValueOnce(new Error('Timeout'))
+      // OpenAPI fails
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 503 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(2)
+      expect(discovered.map(t => t.name)).toEqual(['mcp-test-1', 'mcp-test-2'])
+    })
+
+    it('returns tests when only RPC Schema endpoint succeeds', async () => {
+      // QA fails
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+      // MCP fails
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+      // RPC Schema succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          methods: {
+            'users.get': {
+              tests: [{ name: 'get-user', input: { id: '1' }, expect: { status: 'success' } }],
+            },
+          },
+        }),
+      })
+      // OpenAPI fails
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(1)
+      expect(discovered[0].name).toBe('get-user')
+    })
+
+    it('returns tests when only OpenAPI endpoint succeeds', async () => {
+      // QA fails
+      mockFetch.mockRejectedValueOnce(new Error('DNS lookup failed'))
+      // MCP fails
+      mockFetch.mockRejectedValueOnce(new Error('DNS lookup failed'))
+      // RPC Schema fails
+      mockFetch.mockRejectedValueOnce(new Error('DNS lookup failed'))
+      // OpenAPI succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          openapi: '3.0.0',
+          info: { title: 'API', version: '1.0.0' },
+          paths: {
+            '/health': {
+              get: {
+                'x-tests': [{ name: 'health-check', expect: { status: 200 } }],
+              },
+            },
+          },
+        }),
+      })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(1)
+      expect(discovered[0].name).toBe('health-check')
+    })
+
+    it('combines tests from multiple successful endpoints when others fail', async () => {
+      // QA succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { tests: [{ id: 'qa-test', name: 'QA Test' }] },
+        }),
+      })
+      // MCP fails
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+      // RPC Schema succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          methods: {
+            'test.method': {
+              tests: [{ name: 'rpc-test', input: {}, expect: { status: 'success' } }],
+            },
+          },
+        }),
+      })
+      // OpenAPI fails
+      mockFetch.mockRejectedValueOnce(new Error('Connection reset'))
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(2)
+      expect(discovered.map(t => t.name)).toContain('QA Test')
+      expect(discovered.map(t => t.name)).toContain('rpc-test')
+      // FIXME: Should indicate that 2 endpoints failed
+    })
+
+    it('handles all endpoints failing with different error types', async () => {
+      // QA - network error
+      mockFetch.mockRejectedValueOnce(new Error('ECONNREFUSED'))
+      // MCP - HTTP 500
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 500 })
+      // RPC Schema - JSON parse error
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.reject(new SyntaxError('Invalid JSON')),
+      })
+      // OpenAPI - timeout
+      mockFetch.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'))
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report all 4 distinct error types
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+  })
+
+  // ===========================================================================
+  // Error Handling - Authentication Failures (tests-gkp)
+  // ===========================================================================
+
+  describe('Error Handling - Authentication Failures (401/403)', () => {
+    /**
+     * These tests document the current behavior where authentication errors
+     * (401 Unauthorized, 403 Forbidden) are treated the same as other errors.
+     *
+     * Expected improvement: Discovery should specifically identify auth failures
+     * so users know they need to provide/fix their credentials.
+     */
+
+    it('handles HTTP 401 Unauthorized', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        json: () => Promise.resolve({ error: 'Invalid or missing token' }),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        // No token provided
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report "authentication required"
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+      // Currently indistinguishable from "no tests found"
+    })
+
+    it('handles HTTP 403 Forbidden', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        statusText: 'Forbidden',
+        json: () => Promise.resolve({ error: 'Access denied' }),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 403 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 403 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 403 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        token: 'valid-but-insufficient-permissions',
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report "insufficient permissions"
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles expired token (401 after previously working)', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        json: () => Promise.resolve({
+          error: 'Token expired',
+          error_description: 'The access token has expired',
+        }),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        token: 'expired-token',
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report "token expired, please re-authenticate"
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+
+    it('handles mixed auth errors (some endpoints require auth, others dont)', async () => {
+      // QA - requires auth, returns 401
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+      })
+      // MCP - public, succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: {
+            tools: [{
+              name: 'public-tool',
+              tests: [{ name: 'public-test', input: {}, expect: { status: 'success' } }],
+            }],
+          },
+        }),
+      })
+      // RPC Schema - requires auth, returns 403
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        statusText: 'Forbidden',
+      })
+      // OpenAPI - public, succeeds
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          openapi: '3.0.0',
+          info: { title: 'API', version: '1.0.0' },
+          paths: {
+            '/public': {
+              get: {
+                'x-tests': [{ name: 'public-api-test', expect: { status: 200 } }],
+              },
+            },
+          },
+        }),
+      })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+      })
+
+      // Should return tests from public endpoints
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(2)
+      expect(discovered.map(t => t.name)).toContain('public-test')
+      expect(discovered.map(t => t.name)).toContain('public-api-test')
+      // FIXME: Should indicate that 2 endpoints require authentication
+    })
+
+    it('handles API key authentication style (X-API-Key header)', async () => {
+      // Simulate API that uses X-API-Key header
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        statusText: 'Unauthorized',
+        json: () => Promise.resolve({
+          error: 'missing_api_key',
+          message: 'X-API-Key header is required',
+        }),
+      })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+      mockFetch.mockResolvedValueOnce({ ok: false, status: 401 })
+
+      const runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        // Using Bearer token, but API expects X-API-Key
+      })
+
+      // Current behavior: silently returns empty array
+      // FIXME: Should report auth method mismatch
+      const discovered = await runner.discover()
+
+      expect(discovered).toHaveLength(0)
+    })
+  })
+
+  // ===========================================================================
+  // Error Distinguishability (tests-gkp)
+  // ===========================================================================
+
+  describe('Error Distinguishability - Errors vs Empty Results', () => {
+    /**
+     * These tests highlight the current problem: errors are indistinguishable
+     * from "no tests found". This is a significant UX issue because:
+     *
+     * 1. User doesn't know if the API is down vs has no tests
+     * 2. User doesn't know if auth failed vs no tests defined
+     * 3. User doesn't know if there's a network issue vs empty response
+     *
+     * Expected improvement: Discovery should return structured results
+     * that include error information alongside discovered tests.
+     */
+
+    it('returns same result for "no tests defined" as for "server error"', async () => {
+      // Scenario 1: Server works, no tests defined
+      const serverWorksNoTests = vi.fn()
+      serverWorksNoTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ jsonrpc: '2.0', id: 1, result: { tests: [] } }),
+      })
+      serverWorksNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      serverWorksNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      serverWorksNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+
+      const runner1 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: serverWorksNoTests,
+      })
+
+      const result1 = await runner1.discover()
+
+      // Scenario 2: Server is completely down
+      const serverDown = vi.fn()
+      serverDown.mockRejectedValue(new Error('ECONNREFUSED'))
+
+      const runner2 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: serverDown,
+      })
+
+      const result2 = await runner2.discover()
+
+      // PROBLEM: Both scenarios return the same result
+      expect(result1).toEqual([])
+      expect(result2).toEqual([])
+      // These should be distinguishable!
+    })
+
+    it('returns same result for "auth failed" as for "no tests found"', async () => {
+      // Scenario 1: Authenticated, no tests
+      const authWorksNoTests = vi.fn()
+      authWorksNoTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ jsonrpc: '2.0', id: 1, result: { tests: [] } }),
+      })
+      authWorksNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      authWorksNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      authWorksNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+
+      const runner1 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: authWorksNoTests,
+        token: 'valid-token',
+      })
+
+      const result1 = await runner1.discover()
+
+      // Scenario 2: Auth completely failed
+      const authFailed = vi.fn()
+      authFailed.mockResolvedValue({ ok: false, status: 401 })
+
+      const runner2 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: authFailed,
+        token: 'invalid-token',
+      })
+
+      const result2 = await runner2.discover()
+
+      // PROBLEM: Both scenarios return the same result
+      expect(result1).toEqual([])
+      expect(result2).toEqual([])
+      // User can't tell if their token is wrong or if there are no tests
+    })
+
+    it('returns same result for "network timeout" as for "no tests found"', async () => {
+      // Scenario 1: Fast response, no tests
+      const fastNoTests = vi.fn()
+      fastNoTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ jsonrpc: '2.0', id: 1, result: { tests: [] } }),
+      })
+      fastNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      fastNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      fastNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+
+      const runner1 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: fastNoTests,
+      })
+
+      const result1 = await runner1.discover()
+
+      // Scenario 2: All requests timeout
+      const allTimeout = vi.fn()
+      allTimeout.mockRejectedValue(new DOMException('Aborted', 'AbortError'))
+
+      const runner2 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: allTimeout,
+      })
+
+      const result2 = await runner2.discover()
+
+      // PROBLEM: Both scenarios return the same result
+      expect(result1).toEqual([])
+      expect(result2).toEqual([])
+      // User can't tell if server is slow/unresponsive or has no tests
+    })
+
+    it('returns same result for "invalid JSON" as for "no tests found"', async () => {
+      // Scenario 1: Valid JSON, no tests
+      const validJsonNoTests = vi.fn()
+      validJsonNoTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ jsonrpc: '2.0', id: 1, result: { tests: [] } }),
+      })
+      validJsonNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      validJsonNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+      validJsonNoTests.mockResolvedValueOnce({ ok: false, status: 404 })
+
+      const runner1 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: validJsonNoTests,
+      })
+
+      const result1 = await runner1.discover()
+
+      // Scenario 2: Server returns broken JSON
+      const brokenJson = vi.fn()
+      brokenJson.mockResolvedValue({
+        ok: true,
+        json: () => Promise.reject(new SyntaxError('Invalid JSON')),
+      })
+
+      const runner2 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: brokenJson,
+      })
+
+      const result2 = await runner2.discover()
+
+      // PROBLEM: Both scenarios return the same result
+      expect(result1).toEqual([])
+      expect(result2).toEqual([])
+      // User can't tell if API is broken or has no tests
+    })
+
+    it('cannot determine if partial results are due to errors', async () => {
+      // Scenario 1: Only QA endpoint has tests, others legitimately have none
+      const onlyQaHasTests = vi.fn()
+      onlyQaHasTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { tests: [{ id: 'test-1', name: 'Test 1' }] },
+        }),
+      })
+      onlyQaHasTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ jsonrpc: '2.0', id: 1, result: { tools: [] } }),
+      })
+      onlyQaHasTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ methods: {} }),
+      })
+      onlyQaHasTests.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({ openapi: '3.0.0', paths: {} }),
+      })
+
+      const runner1 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: onlyQaHasTests,
+      })
+
+      const result1 = await runner1.discover()
+
+      // Scenario 2: QA has tests, other endpoints are broken
+      const qaWorksOthersBroken = vi.fn()
+      qaWorksOthersBroken.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.resolve({
+          jsonrpc: '2.0',
+          id: 1,
+          result: { tests: [{ id: 'test-1', name: 'Test 1' }] },
+        }),
+      })
+      qaWorksOthersBroken.mockResolvedValueOnce({ ok: false, status: 500 })
+      qaWorksOthersBroken.mockRejectedValueOnce(new Error('Network error'))
+      qaWorksOthersBroken.mockResolvedValueOnce({
+        ok: true,
+        json: () => Promise.reject(new SyntaxError('Invalid JSON')),
+      })
+
+      const runner2 = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: qaWorksOthersBroken,
+      })
+
+      const result2 = await runner2.discover()
+
+      // PROBLEM: Both scenarios return the same result
+      expect(result1).toHaveLength(1)
+      expect(result2).toHaveLength(1)
+      expect(result1[0].id).toBe(result2[0].id)
+      // User can't tell if other endpoints failed or just have no tests
+    })
+  })
 })
