@@ -205,7 +205,7 @@ async function discoverFromOpenApi(config: DiscoveryConfig): Promise<TestCase[]>
  * @example
  * ```ts
  * const tests = await discoverTests({
- *   baseUrl: 'https://api.example.com',
+ *   baseUrl: 'https://api.example.com.ai',
  *   timeout: 30000,
  *   headers: { 'Authorization': 'Bearer token' },
  *   fetch: globalThis.fetch,

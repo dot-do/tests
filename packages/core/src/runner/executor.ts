@@ -44,7 +44,7 @@ import { generateRunId, generateAttestation, getTestId } from './utils'
  *   timeout: 30000,
  *   sandbox,
  *   fetch,
- *   baseUrl: 'https://api.example.com',
+ *   baseUrl: 'https://api.example.com.ai',
  *   headers: {},
  * })
  * ```

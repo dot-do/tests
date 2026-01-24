@@ -265,14 +265,23 @@ function getHelpText(): string {
 tests.do - Deterministic testing framework
 
 Usage:
+  tests.do <target> [options]
   tests <command> [options]
 
+Targets:
+  <url>            Run tests discovered from a service
+  <domain>         Run tests from service (https:// assumed)
+  <path>           Run vitest files from local path
+
 Commands:
-  run <url>        Run all discovered tests
+  run <url>        Run all discovered tests (legacy)
   discover <url>   List all discovered tests
   help             Show this help message
 
 Options:
+  --local          Force local execution (vitest)
+  --remote         Force remote execution (worker)
+  --target=URL     Target service URL for local tests
   --parallel       Run tests in parallel
   --concurrency=N  Max concurrent tests (default: 5)
   --tags=a,b       Only run tests with these tags
@@ -284,9 +293,21 @@ Options:
   --verbose        Show all test details
 
 Examples:
-  tests run https://api.example.com
-  tests run https://api.example.com --tags=smoke --parallel
-  tests discover https://api.example.com --format=json
+  # Run tests from a service
+  tests.do api.example.com.ai
+  tests.do https://api.example.com.ai
+
+  # Run local vitest files
+  tests.do ./tests
+  tests.do ./tests --local
+  tests.do ./tests --remote
+
+  # Run local tests against a remote service
+  tests.do ./tests --target https://api.example.com.ai
+
+  # Legacy command format
+  tests run https://api.example.com.ai --tags=smoke --parallel
+  tests discover https://api.example.com.ai --format=json
 `
 }
 
@@ -1088,7 +1109,7 @@ describe('Help Command', () => {
 
   describe('Examples', () => {
     it('shows basic run example', () => {
-      expect(helpText).toContain('tests run https://api.example.com')
+      expect(helpText).toContain('tests run https://api.example.com.ai')
     })
 
     it('shows run with flags example', () => {

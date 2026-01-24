@@ -12,7 +12,7 @@
  * import { createTestRunner } from '@dotdo/tests-core/runner'
  *
  * const runner = createTestRunner({
- *   baseUrl: 'https://api.example.com',
+ *   baseUrl: 'https://api.example.com.ai',
  *   parallel: true,
  *   concurrency: 5,
  *   retries: 2,
@@ -73,7 +73,7 @@ import { deduplicateTests, applyFilters } from './utils'
  * @example Basic usage
  * ```ts
  * const runner = createTestRunner({
- *   baseUrl: 'https://api.example.com',
+ *   baseUrl: 'https://api.example.com.ai',
  * })
  *
  * const run = await runner.run()
@@ -82,7 +82,7 @@ import { deduplicateTests, applyFilters } from './utils'
  * @example With filtering and parallel execution
  * ```ts
  * const runner = createTestRunner({
- *   baseUrl: 'https://api.example.com',
+ *   baseUrl: 'https://api.example.com.ai',
  *   parallel: true,
  *   concurrency: 10,
  *   tags: ['smoke', 'critical'],
@@ -94,7 +94,7 @@ import { deduplicateTests, applyFilters } from './utils'
  * @example With authentication
  * ```ts
  * const runner = createTestRunner({
- *   baseUrl: 'https://api.example.com',
+ *   baseUrl: 'https://api.example.com.ai',
  *   token: 'your-api-token',
  * })
  * ```

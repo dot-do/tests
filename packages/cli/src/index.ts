@@ -12,8 +12,8 @@
  * @example
  * ```bash
  * # Run tests discovered from a service
- * tests.do https://api.example.com
- * tests.do api.example.com
+ * tests.do https://api.example.com.ai
+ * tests.do api.example.com.ai
  *
  * # Run local vitest files
  * tests.do ./tests
@@ -21,11 +21,11 @@
  * tests.do ./tests --remote
  *
  * # Run local tests against a remote service
- * tests.do ./tests --target https://api.example.com
+ * tests.do ./tests --target https://api.example.com.ai
  *
  * # Legacy command format
- * tests run https://api.example.com --tags=smoke,critical --parallel
- * tests discover https://api.example.com --format=json
+ * tests run https://api.example.com.ai --tags=smoke,critical --parallel
+ * tests discover https://api.example.com.ai --format=json
  * ```
  *
  * @module @dotdo/tests-cli
@@ -211,11 +211,11 @@ function detectTargetType(value: string): TargetType {
  *
  * @example
  * ```ts
- * const args = parseArgs(['run', 'https://api.example.com', '--parallel', '--tags=smoke'])
+ * const args = parseArgs(['run', 'https://api.example.com.ai', '--parallel', '--tags=smoke'])
  * // Returns:
  * // {
  * //   command: 'run',
- * //   positional: ['https://api.example.com'],
+ * //   positional: ['https://api.example.com.ai'],
  * //   flags: { parallel: true, tags: 'smoke' }
  * // }
  * ```
@@ -345,8 +345,8 @@ Options:
 
 Examples:
   # Run tests from a service
-  tests.do api.example.com
-  tests.do https://api.example.com
+  tests.do api.example.com.ai
+  tests.do https://api.example.com.ai
 
   # Run local vitest files
   tests.do ./tests
@@ -354,11 +354,11 @@ Examples:
   tests.do ./tests --remote
 
   # Run local tests against a remote service
-  tests.do ./tests --target https://api.example.com
+  tests.do ./tests --target https://api.example.com.ai
 
   # Legacy command format
-  tests run https://api.example.com --tags=smoke --parallel
-  tests discover https://api.example.com --format=json
+  tests run https://api.example.com.ai --tags=smoke --parallel
+  tests discover https://api.example.com.ai --format=json
 `
 }
 
@@ -597,7 +597,7 @@ async function runVitestRemote(
   if (!options.target) {
     console.error(colorize('Error: --target URL required for remote execution', 'red'))
     console.error('')
-    console.error('Example: tests.do ./tests --remote --target https://api.example.com')
+    console.error('Example: tests.do ./tests --remote --target https://api.example.com.ai')
     console.error('')
     process.exit(1)
   }
@@ -743,8 +743,8 @@ async function handleTarget(
       console.error(colorize(`Error: Cannot determine target type for '${target}'`, 'red'))
       console.error('')
       console.error('Expected one of:')
-      console.error('  - URL: https://api.example.com')
-      console.error('  - Domain: api.example.com')
+      console.error('  - URL: https://api.example.com.ai')
+      console.error('  - Domain: api.example.com.ai')
       console.error('  - Path: ./tests or /path/to/tests')
       console.error('')
       process.exit(1)
@@ -784,7 +784,7 @@ function showMissingUrlError(command: string): void {
   console.error(`Usage: tests ${command} <url>`)
   console.error('')
   console.error('Example:')
-  console.error(`  tests ${command} https://api.example.com`)
+  console.error(`  tests ${command} https://api.example.com.ai`)
   console.error('')
 }
 
@@ -850,7 +850,7 @@ async function main(): Promise<void> {
     }
 
     // New target-based routing: treat the command as a target
-    // This enables: tests.do api.example.com, tests.do ./tests
+    // This enables: tests.do api.example.com.ai, tests.do ./tests
     const target = args.command
 
     // Check if it looks like a target (URL, domain, or path)

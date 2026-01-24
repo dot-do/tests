@@ -757,7 +757,7 @@ export interface LogEntry {
  * const discovery: TestDiscoveryResult = {
  *   tests: [...],
  *   source: 'qa',
- *   endpoint: 'https://api.example.com/qa',
+ *   endpoint: 'https://api.example.com.ai/qa',
  *   discoveredAt: '2024-01-15T10:00:00Z'
  * }
  * ```
@@ -783,7 +783,7 @@ export interface TestDiscoveryResult {
  * @example
  * ```typescript
  * const config: RunnerConfig = {
- *   baseUrl: 'https://api.example.com',
+ *   baseUrl: 'https://api.example.com.ai',
  *   parallel: true,
  *   concurrency: 10,
  *   tags: ['smoke'],

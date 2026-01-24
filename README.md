@@ -42,16 +42,16 @@ pnpm add @dotdo/tests-sdk
 
 ```bash
 # Run all tests from an API
-tests run https://api.example.com
+tests run https://api.example.com.ai
 
 # Run with filters
-tests run https://api.example.com --tags=smoke --parallel
+tests run https://api.example.com.ai --tags=smoke --parallel
 
 # Discover available tests
-tests discover https://api.example.com
+tests discover https://api.example.com.ai
 
 # Output as JSON
-tests run https://api.example.com --format=json
+tests run https://api.example.com.ai --format=json
 ```
 
 ### SDK Usage
@@ -59,7 +59,7 @@ tests run https://api.example.com --format=json
 ```typescript
 import { tests } from '@dotdo/tests-sdk'
 
-const client = tests('https://api.example.com', 'your-token')
+const client = tests('https://api.example.com.ai', 'your-token')
 
 // Run all tests
 const run = await client.run()

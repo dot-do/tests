@@ -2,6 +2,12 @@ name = "tests-do"
 main = "dist/index.js"
 compatibility_date = "2024-12-01"
 
+# Custom domain routes
+routes = [
+  { pattern = "tests.do", custom_domain = true },
+  { pattern = "tests.example.com.ai", custom_domain = true }
+]
+
 [durable_objects]
 bindings = [
   { name = "TEST_RUNS", class_name = "TestRunDO" }
