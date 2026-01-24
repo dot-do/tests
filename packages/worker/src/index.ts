@@ -38,8 +38,8 @@ export type {
   RateLimitInfo,
 } from './types'
 
-// Re-export the Durable Object class
-export { TestRunDO } from './durable-objects'
+// Re-export the Durable Object classes
+export { TestRunDO, IndexDO } from './durable-objects'
 
 // =============================================================================
 // Imports
@@ -49,6 +49,7 @@ import type { Env } from './types'
 import { handleRpcRequest } from './rpc'
 import { handleCorsPreflightRequest, getCorsHeaders, jsonResponse } from './cors'
 import { getPathname } from './utils'
+import { authenticate, isPublicPath, createUnauthorizedResponse } from './middleware'
 
 // =============================================================================
 // Service Information
@@ -88,6 +89,14 @@ export default {
     }
 
     try {
+      // Check authentication for non-public paths
+      if (!isPublicPath(pathname)) {
+        const authResult = authenticate(request, env)
+        if (!authResult.authenticated) {
+          return createUnauthorizedResponse(authResult.error || 'Unauthorized')
+        }
+      }
+
       // Route handling
       return await routeRequest(request, env, pathname, corsHeaders)
     } catch (error) {

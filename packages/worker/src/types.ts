@@ -11,7 +11,10 @@ import type { AiEvaluateBinding } from '@dotdo/tests-core/sandbox'
 
 export interface Env {
   TEST_RUNS: DurableObjectNamespace
+  RUN_INDEX: DurableObjectNamespace
   AI_EVALUATE?: AiEvaluateBinding
+  /** Secret for authenticating requests. When set, all non-public endpoints require auth. */
+  AUTH_SECRET?: string
   // Future: Rate limiting configuration
   // RATE_LIMIT_KV?: KVNamespace
 }

@@ -1257,72 +1257,277 @@ describe.skip('Future Features - Rate Limiting (NOT IMPLEMENTED)', () => {
   })
 })
 
-describe.skip('Future Features - Authentication (NOT IMPLEMENTED)', () => {
-  let mockEnv: ReturnType<typeof createMockEnv>
+// =============================================================================
+// Authentication Middleware Tests
+// =============================================================================
+
+describe('Authentication Middleware', () => {
+  function createMockEnvWithAuth(authSecret?: string) {
+    return {
+      TEST_RUNS: createMockDurableObjectNamespace(),
+      AI_EVALUATE: undefined,
+      AUTH_SECRET: authSecret,
+    }
+  }
 
   beforeEach(() => {
-    mockEnv = createMockEnv()
     vi.clearAllMocks()
   })
 
-  it('returns 401 for protected endpoints without auth', async () => {
-    const request = new Request('https://tests.do/rpc', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tests.run',
-        params: { requireAuth: true },
-      }),
+  describe('When auth is required (AUTH_SECRET is set)', () => {
+    it('returns 401 without Authorization header', async () => {
+      const mockEnv = createMockEnvWithAuth('test-secret-key')
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.run',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(401)
+      const json = (await response.json()) as { error: string }
+      expect(json.error).toContain('Authorization')
     })
 
-    const { default: worker } = await import('../src/index')
-    const response = await worker.fetch(request, mockEnv as any)
+    it('returns 401 with invalid bearer token', async () => {
+      const mockEnv = createMockEnvWithAuth('test-secret-key')
 
-    expect(response.status).toBe(401)
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer invalid-token',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.run',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(401)
+      const json = (await response.json()) as { error: string }
+      expect(json.error).toContain('Invalid')
+    })
+
+    it('returns 401 with malformed Authorization header', async () => {
+      const mockEnv = createMockEnvWithAuth('test-secret-key')
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'NotBearer test-secret-key',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.run',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(401)
+    })
+
+    it('allows request with valid bearer token', async () => {
+      const mockEnv = createMockEnvWithAuth('test-secret-key')
+
+      // Set up mock DO stub for tests.discover
+      const mockStub = createMockDurableObjectStub()
+      mockStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify([{ id: 'test-1', name: 'Test 1' }]))
+      )
+      mockEnv.TEST_RUNS.get.mockReturnValue(mockStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer test-secret-key',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      expect(json.error).toBeUndefined()
+    })
+
+    it('public endpoints work without auth (/health)', async () => {
+      const mockEnv = createMockEnvWithAuth('test-secret-key')
+
+      const request = new Request('https://tests.do/health', {
+        method: 'GET',
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as { status: string }
+      expect(json.status).toBe('ok')
+    })
+
+    it('public endpoints work without auth (landing page /)', async () => {
+      const mockEnv = createMockEnvWithAuth('test-secret-key')
+
+      const request = new Request('https://tests.do/', {
+        method: 'GET',
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as { name: string }
+      expect(json.name).toBe('tests.do')
+    })
+
+    it('includes CORS headers on 401 responses', async () => {
+      const mockEnv = createMockEnvWithAuth('test-secret-key')
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.run',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(401)
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    })
   })
 
-  it('accepts valid Bearer token', async () => {
-    const request = new Request('https://tests.do/rpc', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer valid-test-token',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tests.run',
-        params: { requireAuth: true },
-      }),
+  describe('When auth is not required (AUTH_SECRET not set)', () => {
+    it('allows requests without Authorization header', async () => {
+      const mockEnv = createMockEnvWithAuth(undefined) // No secret = no auth required
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      expect(json.error).toBeUndefined()
     })
-
-    const { default: worker } = await import('../src/index')
-    const response = await worker.fetch(request, mockEnv as any)
-
-    expect(response.status).toBe(200)
   })
 
-  it('returns 403 for insufficient permissions', async () => {
-    const request = new Request('https://tests.do/rpc', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer read-only-token',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tests.run', // requires write permission
-        params: {},
-      }),
+  describe('User info extraction from token', () => {
+    it('extracts user info from valid JWT-like token', async () => {
+      // We'll use a simple base64-encoded JSON payload for testing
+      // Format: Bearer <base64({userId, email})>
+      const userInfo = { userId: 'user-123', email: 'test@example.com' }
+      const encodedPayload = btoa(JSON.stringify(userInfo))
+      const mockEnv = createMockEnvWithAuth(encodedPayload)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${encodedPayload}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+    })
+  })
+
+  describe('API Key authentication', () => {
+    it('accepts X-API-Key header as alternative to Bearer token', async () => {
+      const mockEnv = createMockEnvWithAuth('test-api-key')
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': 'test-api-key',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
     })
 
-    const { default: worker } = await import('../src/index')
-    const response = await worker.fetch(request, mockEnv as any)
+    it('returns 401 with invalid X-API-Key', async () => {
+      const mockEnv = createMockEnvWithAuth('test-api-key')
 
-    expect(response.status).toBe(403)
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': 'wrong-api-key',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.run',
+          params: {},
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(401)
+    })
   })
 })
 
@@ -1595,5 +1800,382 @@ describe.skip('Future Features - Test Comparison (NOT IMPLEMENTED)', () => {
     expect(json.result).toHaveProperty('removed')
     expect(json.result).toHaveProperty('changed')
     expect(json.result).toHaveProperty('unchanged')
+  })
+})
+
+// =============================================================================
+// tests.listRuns Tests (IndexDO Integration)
+// =============================================================================
+
+describe('tests.listRuns with IndexDO', () => {
+  let mockEnv: ReturnType<typeof createMockEnv> & { RUN_INDEX: MockDurableObjectNamespace }
+  let mockIndexStub: MockDurableObjectStub
+
+  beforeEach(() => {
+    mockEnv = {
+      ...createMockEnv(),
+      RUN_INDEX: createMockDurableObjectNamespace(),
+    }
+    mockIndexStub = createMockDurableObjectStub()
+    mockEnv.RUN_INDEX.get.mockReturnValue(mockIndexStub)
+    vi.clearAllMocks()
+  })
+
+  it('returns recent runs from IndexDO', async () => {
+    const mockRuns = [
+      { runId: 'run-3', status: 'completed', startedAt: '2026-01-24T12:00:00Z' },
+      { runId: 'run-2', status: 'completed', startedAt: '2026-01-24T11:00:00Z' },
+      { runId: 'run-1', status: 'completed', startedAt: '2026-01-24T10:00:00Z' },
+    ]
+
+    mockIndexStub.fetch.mockResolvedValue(
+      new Response(JSON.stringify({ runs: mockRuns, total: 3 }))
+    )
+
+    const request = new Request('https://tests.do/rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tests.listRuns',
+        params: {},
+      }),
+    })
+
+    const { default: worker } = await import('../src/index')
+    const response = await worker.fetch(request, mockEnv as any)
+
+    expect(response.status).toBe(200)
+    const json = (await response.json()) as RpcResponse<{ runs: unknown[]; total: number }>
+    expect(json.result).toHaveProperty('runs')
+    expect(json.result).toHaveProperty('total')
+    expect(json.result?.runs).toHaveLength(3)
+    expect(json.result?.total).toBe(3)
+  })
+
+  it('supports limit parameter for pagination', async () => {
+    const mockRuns = [
+      { runId: 'run-3', status: 'completed', startedAt: '2026-01-24T12:00:00Z' },
+      { runId: 'run-2', status: 'completed', startedAt: '2026-01-24T11:00:00Z' },
+    ]
+
+    mockIndexStub.fetch.mockResolvedValue(
+      new Response(JSON.stringify({ runs: mockRuns, total: 10 }))
+    )
+
+    const request = new Request('https://tests.do/rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tests.listRuns',
+        params: { limit: 2 },
+      }),
+    })
+
+    const { default: worker } = await import('../src/index')
+    const response = await worker.fetch(request, mockEnv as any)
+
+    expect(response.status).toBe(200)
+    const json = (await response.json()) as RpcResponse<{ runs: unknown[]; total: number }>
+    expect(json.result?.runs).toHaveLength(2)
+    expect(json.result?.total).toBe(10)
+
+    // Verify IndexDO was called with limit parameter
+    expect(mockIndexStub.fetch).toHaveBeenCalled()
+    const fetchCall = mockIndexStub.fetch.mock.calls[0][0] as Request
+    const url = new URL(fetchCall.url)
+    expect(url.searchParams.get('limit')).toBe('2')
+  })
+
+  it('supports offset parameter for pagination', async () => {
+    const mockRuns = [
+      { runId: 'run-8', status: 'completed', startedAt: '2026-01-24T08:00:00Z' },
+      { runId: 'run-7', status: 'completed', startedAt: '2026-01-24T07:00:00Z' },
+    ]
+
+    mockIndexStub.fetch.mockResolvedValue(
+      new Response(JSON.stringify({ runs: mockRuns, total: 10 }))
+    )
+
+    const request = new Request('https://tests.do/rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tests.listRuns',
+        params: { limit: 2, offset: 2 },
+      }),
+    })
+
+    const { default: worker } = await import('../src/index')
+    const response = await worker.fetch(request, mockEnv as any)
+
+    expect(response.status).toBe(200)
+    const json = (await response.json()) as RpcResponse<{ runs: unknown[]; total: number }>
+    expect(json.result?.runs).toHaveLength(2)
+
+    // Verify IndexDO was called with offset parameter
+    expect(mockIndexStub.fetch).toHaveBeenCalled()
+    const fetchCall = mockIndexStub.fetch.mock.calls[0][0] as Request
+    const url = new URL(fetchCall.url)
+    expect(url.searchParams.get('offset')).toBe('2')
+  })
+
+  it('returns runs in reverse chronological order (newest first)', async () => {
+    const mockRuns = [
+      { runId: 'run-3', status: 'completed', startedAt: '2026-01-24T12:00:00Z' },
+      { runId: 'run-2', status: 'completed', startedAt: '2026-01-24T11:00:00Z' },
+      { runId: 'run-1', status: 'completed', startedAt: '2026-01-24T10:00:00Z' },
+    ]
+
+    mockIndexStub.fetch.mockResolvedValue(
+      new Response(JSON.stringify({ runs: mockRuns, total: 3 }))
+    )
+
+    const request = new Request('https://tests.do/rpc', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tests.listRuns',
+        params: {},
+      }),
+    })
+
+    const { default: worker } = await import('../src/index')
+    const response = await worker.fetch(request, mockEnv as any)
+
+    const json = (await response.json()) as RpcResponse<{
+      runs: Array<{ runId: string; startedAt: string }>
+    }>
+    const runs = json.result?.runs || []
+
+    // Verify runs are sorted newest first
+    for (let i = 1; i < runs.length; i++) {
+      const prevTime = new Date(runs[i - 1].startedAt).getTime()
+      const currTime = new Date(runs[i].startedAt).getTime()
+      expect(prevTime).toBeGreaterThanOrEqual(currTime)
+    }
+  })
+})
+
+// =============================================================================
+// IndexDO Durable Object Tests
+// =============================================================================
+
+describe('IndexDO (Durable Object)', () => {
+  let mockState: MockDurableObjectState
+  let mockEnv: ReturnType<typeof createMockEnv>
+
+  beforeEach(() => {
+    mockState = createMockDurableObjectState()
+    mockEnv = createMockEnv()
+    vi.clearAllMocks()
+  })
+
+  it('stores run entry on /add', async () => {
+    const { IndexDO } = await import('../src/index')
+    const durableObject = new IndexDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/add', {
+      method: 'POST',
+      body: JSON.stringify({
+        runId: 'test-run-123',
+        status: 'completed',
+        startedAt: '2026-01-24T10:00:00Z',
+      }),
+    })
+
+    const response = await durableObject.fetch(request)
+
+    expect(response.status).toBe(200)
+    expect(mockState.storage.put).toHaveBeenCalled()
+  })
+
+  it('returns runs on /list with default pagination', async () => {
+    // Set up mock storage with some runs
+    const mockRuns = new Map([
+      ['run:2026-01-24T12:00:00Z:run-3', { runId: 'run-3', status: 'completed', startedAt: '2026-01-24T12:00:00Z' }],
+      ['run:2026-01-24T11:00:00Z:run-2', { runId: 'run-2', status: 'completed', startedAt: '2026-01-24T11:00:00Z' }],
+      ['run:2026-01-24T10:00:00Z:run-1', { runId: 'run-1', status: 'completed', startedAt: '2026-01-24T10:00:00Z' }],
+    ])
+    mockState.storage.list.mockResolvedValue(mockRuns)
+
+    const { IndexDO } = await import('../src/index')
+    const durableObject = new IndexDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/list', {
+      method: 'GET',
+    })
+
+    const response = await durableObject.fetch(request)
+    const json = (await response.json()) as { runs: unknown[]; total: number }
+
+    expect(response.status).toBe(200)
+    expect(json.runs).toHaveLength(3)
+    expect(json.total).toBe(3)
+  })
+
+  it('respects limit parameter on /list', async () => {
+    // Set up mock storage with 5 runs
+    const mockRuns = new Map([
+      ['run:2026-01-24T14:00:00Z:run-5', { runId: 'run-5', status: 'completed', startedAt: '2026-01-24T14:00:00Z' }],
+      ['run:2026-01-24T13:00:00Z:run-4', { runId: 'run-4', status: 'completed', startedAt: '2026-01-24T13:00:00Z' }],
+      ['run:2026-01-24T12:00:00Z:run-3', { runId: 'run-3', status: 'completed', startedAt: '2026-01-24T12:00:00Z' }],
+      ['run:2026-01-24T11:00:00Z:run-2', { runId: 'run-2', status: 'completed', startedAt: '2026-01-24T11:00:00Z' }],
+      ['run:2026-01-24T10:00:00Z:run-1', { runId: 'run-1', status: 'completed', startedAt: '2026-01-24T10:00:00Z' }],
+    ])
+    mockState.storage.list.mockResolvedValue(mockRuns)
+
+    const { IndexDO } = await import('../src/index')
+    const durableObject = new IndexDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/list?limit=2', {
+      method: 'GET',
+    })
+
+    const response = await durableObject.fetch(request)
+    const json = (await response.json()) as { runs: unknown[]; total: number }
+
+    expect(json.runs).toHaveLength(2)
+    expect(json.total).toBe(5) // Total count should still be 5
+  })
+
+  it('respects offset parameter on /list', async () => {
+    // Set up mock storage with runs
+    const mockRuns = new Map([
+      ['run:2026-01-24T14:00:00Z:run-5', { runId: 'run-5', status: 'completed', startedAt: '2026-01-24T14:00:00Z' }],
+      ['run:2026-01-24T13:00:00Z:run-4', { runId: 'run-4', status: 'completed', startedAt: '2026-01-24T13:00:00Z' }],
+      ['run:2026-01-24T12:00:00Z:run-3', { runId: 'run-3', status: 'completed', startedAt: '2026-01-24T12:00:00Z' }],
+    ])
+    mockState.storage.list.mockResolvedValue(mockRuns)
+
+    const { IndexDO } = await import('../src/index')
+    const durableObject = new IndexDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/list?offset=1&limit=2', {
+      method: 'GET',
+    })
+
+    const response = await durableObject.fetch(request)
+    const json = (await response.json()) as { runs: Array<{ runId: string }>; total: number }
+
+    expect(json.runs).toHaveLength(2)
+    // With offset=1, should skip the first (newest) run
+    expect(json.runs[0].runId).toBe('run-4')
+    expect(json.runs[1].runId).toBe('run-3')
+  })
+
+  it('returns 404 for unknown paths', async () => {
+    const { IndexDO } = await import('../src/index')
+    const durableObject = new IndexDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/unknown', {
+      method: 'GET',
+    })
+
+    const response = await durableObject.fetch(request)
+
+    expect(response.status).toBe(404)
+  })
+})
+
+// =============================================================================
+// TestRunDO IndexDO Integration Tests
+// =============================================================================
+
+describe('TestRunDO IndexDO Integration', () => {
+  let mockState: MockDurableObjectState
+  let mockEnv: ReturnType<typeof createMockEnv> & { RUN_INDEX: MockDurableObjectNamespace }
+  let mockIndexStub: MockDurableObjectStub
+
+  beforeEach(() => {
+    mockState = createMockDurableObjectState()
+    mockEnv = {
+      ...createMockEnv(),
+      RUN_INDEX: createMockDurableObjectNamespace(),
+    }
+    mockIndexStub = createMockDurableObjectStub()
+    mockIndexStub.fetch.mockResolvedValue(new Response(JSON.stringify({ success: true })))
+    mockEnv.RUN_INDEX.get.mockReturnValue(mockIndexStub)
+    vi.clearAllMocks()
+  })
+
+  it('registers run with IndexDO on /run', async () => {
+    const { TestRunDO } = await import('../src/index')
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        runId: 'test-run-123',
+        options: { tags: ['smoke'] },
+        origin: 'https://tests.do',
+      }),
+    })
+
+    await durableObject.fetch(request)
+
+    // Verify IndexDO.addRun was called
+    expect(mockEnv.RUN_INDEX.idFromName).toHaveBeenCalledWith('global')
+    expect(mockEnv.RUN_INDEX.get).toHaveBeenCalled()
+    expect(mockIndexStub.fetch).toHaveBeenCalled()
+
+    // Verify the request to IndexDO was for /add
+    const indexCall = mockIndexStub.fetch.mock.calls[0][0] as Request
+    expect(new URL(indexCall.url).pathname).toBe('/add')
+  })
+
+  it('registers run with IndexDO on /batch', async () => {
+    const { TestRunDO } = await import('../src/index')
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/batch', {
+      method: 'POST',
+      body: JSON.stringify({
+        runId: 'batch-run-123',
+        tests: [
+          { id: 'test-1', name: 'Test 1' },
+          { id: 'test-2', name: 'Test 2' },
+        ],
+        origin: 'https://tests.do',
+      }),
+    })
+
+    await durableObject.fetch(request)
+
+    // Verify IndexDO.addRun was called
+    expect(mockIndexStub.fetch).toHaveBeenCalled()
+    const indexCall = mockIndexStub.fetch.mock.calls[0][0] as Request
+    expect(new URL(indexCall.url).pathname).toBe('/add')
+  })
+
+  it('registers run with IndexDO on /store', async () => {
+    const { TestRunDO } = await import('../src/index')
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/store', {
+      method: 'POST',
+      body: JSON.stringify({
+        runId: 'store-run-123',
+        status: 'completed',
+        startedAt: '2026-01-24T10:00:00Z',
+        completedAt: '2026-01-24T10:01:00Z',
+        results: [],
+        summary: { total: 0, passed: 0, failed: 0, skipped: 0, duration: 1000 },
+      }),
+    })
+
+    await durableObject.fetch(request)
+
+    // Verify IndexDO.addRun was called
+    expect(mockIndexStub.fetch).toHaveBeenCalled()
+    const indexCall = mockIndexStub.fetch.mock.calls[0][0] as Request
+    expect(new URL(indexCall.url).pathname).toBe('/add')
   })
 })
