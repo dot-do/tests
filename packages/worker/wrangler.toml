@@ -1,0 +1,18 @@
+name = "tests-do"
+main = "dist/index.js"
+compatibility_date = "2024-12-01"
+
+[durable_objects]
+bindings = [
+  { name = "TEST_RUNS", class_name = "TestRunDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_classes = ["TestRunDO"]
+
+# Optional: AI Evaluate binding
+# [unsafe.bindings]
+# - name = "AI_EVALUATE"
+#   type = "service"
+#   service = "ai-evaluate"
