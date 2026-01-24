@@ -148,12 +148,46 @@ export class TestRunDO implements DurableObject {
   // ===========================================================================
 
   /**
-   * Persist the current run to storage
+   * Persist the current run to storage and register it with the global IndexDO
    */
   private async persistRun(): Promise<void> {
     if (this.run) {
       await this.state.storage.put('run', this.run)
       this.loaded = true
+
+      // Register this run with the global IndexDO for listing
+      await this.registerWithIndex()
+    }
+  }
+
+  /**
+   * Register this run with the global IndexDO
+   */
+  private async registerWithIndex(): Promise<void> {
+    if (!this.run || !this.env.RUN_INDEX) {
+      return
+    }
+
+    try {
+      const indexStub = this.env.RUN_INDEX.get(
+        this.env.RUN_INDEX.idFromName('global')
+      )
+
+      await indexStub.fetch(
+        new Request('http://internal/add', {
+          method: 'POST',
+          body: JSON.stringify({
+            runId: this.run.runId,
+            status: this.run.status,
+            startedAt: this.run.startedAt,
+            completedAt: this.run.completedAt,
+            summary: this.run.summary,
+          }),
+        })
+      )
+    } catch (error) {
+      // Log but don't fail the main operation if index registration fails
+      console.error('Failed to register run with IndexDO:', error)
     }
   }
 

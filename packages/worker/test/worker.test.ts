@@ -2108,6 +2108,7 @@ describe('TestRunDO IndexDO Integration', () => {
   let mockIndexStub: MockDurableObjectStub
 
   beforeEach(() => {
+    vi.clearAllMocks()
     mockState = createMockDurableObjectState()
     mockEnv = {
       ...createMockEnv(),
@@ -2116,7 +2117,6 @@ describe('TestRunDO IndexDO Integration', () => {
     mockIndexStub = createMockDurableObjectStub()
     mockIndexStub.fetch.mockResolvedValue(new Response(JSON.stringify({ success: true })))
     mockEnv.RUN_INDEX.get.mockReturnValue(mockIndexStub)
-    vi.clearAllMocks()
   })
 
   it('registers run with IndexDO on /run', async () => {

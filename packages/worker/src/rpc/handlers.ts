@@ -22,6 +22,7 @@ import type {
   TestsBatchParams,
   TestsDiscoverParams,
   TestsGetRunParams,
+  TestsListRunsParams,
   TestsValidateParams,
   TestsExecuteCodeParams,
 } from '../types'
@@ -207,16 +208,28 @@ async function handleTestsGetRun(
 /**
  * tests.listRuns - List recent test runs
  *
- * Note: In production, this would need a separate index Durable Object
- * to maintain a list of all runs across the system.
+ * Queries the IndexDO (global singleton) for a list of all test runs,
+ * with support for pagination via limit and offset parameters.
  */
 async function handleTestsListRuns(
-  _params: unknown,
-  _context: HandlerContext
-): Promise<unknown[]> {
-  // TODO: Implement run listing with an index DO
-  // For now, return empty array
-  return []
+  params: TestsListRunsParams | Record<string, unknown> | undefined,
+  context: HandlerContext
+): Promise<unknown> {
+  const limit = optionalParam<number>(params as Record<string, unknown>, 'limit') || 20
+  const offset = optionalParam<number>(params as Record<string, unknown>, 'offset') || 0
+
+  // Get the global IndexDO singleton
+  const stub = context.env.RUN_INDEX.get(
+    context.env.RUN_INDEX.idFromName('global')
+  )
+
+  // Build the list URL with pagination params
+  const url = new URL('http://internal/list')
+  url.searchParams.set('limit', String(limit))
+  url.searchParams.set('offset', String(offset))
+
+  const response = await stub.fetch(new Request(url.toString()))
+  return response.json()
 }
 
 /**
