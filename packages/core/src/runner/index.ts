@@ -33,7 +33,7 @@ export { createSandbox } from '../sandbox'
 
 // Internal imports
 import type { TestCase } from '../types'
-import { createSandbox, type Sandbox } from '../sandbox'
+import type { Sandbox } from '../sandbox'
 import type { TestRunnerOptions, TestRunner, ExecutionContext } from './types'
 import { discoverTests } from './discovery'
 import { executeTests } from './executor'
@@ -110,7 +110,7 @@ export function createTestRunner(options: TestRunnerOptions): TestRunner {
     retries = 0,
     timeout = 30000,
     token,
-    sandbox = createSandbox(),
+    sandbox,
     fetch: fetchImpl = globalThis.fetch,
   } = options
 

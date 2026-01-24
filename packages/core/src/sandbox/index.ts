@@ -1,124 +1,116 @@
 /**
- * Sandbox execution for deterministic code testing.
+ * Sandbox execution via ai-evaluate.
  *
- * This module provides sandboxed JavaScript execution with:
- * - Timeout enforcement via Worker threads
- * - Console output capture
- * - Blocked dangerous globals (eval, Function, process, require, etc.)
- * - Module transformation (ESM exports to CommonJS)
- * - Built-in test framework (describe/it/expect)
+ * This module wraps Cloudflare's ai-evaluate binding for secure code execution.
+ * ai-evaluate provides true V8 isolate sandboxing with:
+ * - Separate heap (no prototype chain escapes)
+ * - Blocked dynamic imports
+ * - Memory and CPU limits
+ * - Timeout enforcement
  *
- * ## Security Model
- *
- * The embedded sandbox using Function constructor has **limited security guarantees**.
- * For full isolation, use ai-evaluate's V8 isolate.
- *
- * ### Known Limitations (cannot be fixed without VM isolate)
- *
- * 1. **Dynamic imports (`import()`)** - Cannot be blocked as it's a language keyword,
- *    not a variable that can be shadowed.
- *
- * 2. **Constructor chain escapes** - Code like `({}).constructor.constructor('...')`
- *    can access the real Function constructor from the prototype chain.
- *
- * 3. **`arguments.callee`** - In strict mode, accessing arguments.callee throws at
- *    runtime, but the function definition itself is still valid. Static analysis
- *    would be needed to block at parse time.
- *
- * ### Suitable Use Cases
- *
- * The embedded sandbox is appropriate for:
- * - Running trusted code with timeout enforcement
- * - Isolating console output
- * - Blocking direct access to Node.js globals
- * - Testing scenarios where full isolation is not critical
- *
- * For untrusted code execution, always use ai-evaluate's V8 isolate.
+ * For local development and testing, use miniflare with workerd to get
+ * the same runtime behavior as production.
  *
  * @example
  * ```typescript
+ * // In a Cloudflare Worker
  * import { createSandbox } from '@dotdo/tests-core/sandbox'
  *
- * const sandbox = createSandbox()
+ * export default {
+ *   async fetch(request, env) {
+ *     const sandbox = createSandbox(env.AI_EVALUATE)
  *
- * // Execute a simple script
- * const result = await sandbox.execute({
- *   script: '1 + 2',
- *   timeout: 5000
- * })
- * console.log(result.value) // 3
+ *     const result = await sandbox.execute({
+ *       script: 'Math.pow(2, 10)',
+ *       timeout: 5000
+ *     })
  *
- * // Execute with module exports
- * const result2 = await sandbox.execute({
- *   module: 'export const add = (a, b) => a + b',
- *   script: 'add(1, 2)'
- * })
- * console.log(result2.value) // 3
+ *     return Response.json(result)
+ *   }
+ * }
  * ```
  *
  * @packageDocumentation
  */
 
-import type { SandboxOptions, SandboxResult, LogEntry } from '../types'
-import { expect } from '../matchers'
-
-// Import internal modules
-import { DEFAULT_TIMEOUT_MS, SAFE_GLOBALS } from './constants'
-import { createCapturedConsole } from './console'
-import { transformModuleCode, wrapScriptForReturn } from './transform'
-import { executeInWorker } from './worker'
-import { executeModuleInProcess, executeScriptInProcess } from './execution'
-import { createTestFramework, runTests } from './test-framework'
+import type { SandboxOptions, LogEntry } from '../types'
 
 // =============================================================================
-// Public Interfaces
+// Result Types
 // =============================================================================
 
 /**
- * Sandbox interface for executing code and tests in isolation.
- *
- * Provides two main methods:
- * - `execute()` - Run arbitrary scripts with optional module imports
- * - `test()` - Run describe/it/expect tests against a module
+ * Test execution results from ai-evaluate.
+ */
+export interface TestResults {
+  /** Total number of tests */
+  total: number
+  /** Number of passed tests */
+  passed: number
+  /** Number of failed tests */
+  failed: number
+  /** Number of skipped tests */
+  skipped: number
+  /** Individual test details */
+  tests: TestDetail[]
+}
+
+/**
+ * Individual test result detail.
+ */
+export interface TestDetail {
+  /** Test name */
+  name: string
+  /** Whether the test passed */
+  passed: boolean
+  /** Error message if failed */
+  error?: string
+  /** Execution duration in milliseconds */
+  duration: number
+}
+
+/**
+ * Result from sandbox execution.
+ */
+export interface SandboxResult {
+  /** Whether execution succeeded */
+  success: boolean
+  /** Return value from script */
+  value?: unknown
+  /** Captured console logs */
+  logs: LogEntry[]
+  /** Test results if running tests */
+  testResults?: TestResults
+  /** Execution duration in milliseconds */
+  duration: number
+  /** Error details if failed */
+  error?: {
+    message: string
+    stack?: string
+  }
+}
+
+// =============================================================================
+// Sandbox Interface
+// =============================================================================
+
+/**
+ * Sandbox interface for executing code via ai-evaluate.
  */
 export interface Sandbox {
   /**
-   * Execute code in an isolated sandbox environment.
+   * Execute code in the ai-evaluate sandbox.
    *
-   * @param options - Execution options including script, module, timeout
-   * @returns Promise resolving to execution result with value, logs, and timing
-   *
-   * @example
-   * ```typescript
-   * const result = await sandbox.execute({
-   *   script: 'Math.pow(2, 10)',
-   *   timeout: 1000
-   * })
-   * // result.value === 1024
-   * ```
+   * @param options - Execution options
+   * @returns Promise resolving to execution result
    */
   execute(options: ExecuteOptions): Promise<SandboxResult>
 
   /**
-   * Run tests against a module using describe/it/expect syntax.
+   * Run tests in the ai-evaluate sandbox.
    *
-   * @param options - Test options including module code and test code
-   * @returns Promise resolving to test results with pass/fail counts
-   *
-   * @example
-   * ```typescript
-   * const result = await sandbox.test({
-   *   module: 'export const add = (a, b) => a + b',
-   *   tests: `
-   *     describe('add', () => {
-   *       it('adds numbers', () => {
-   *         expect(add(1, 2)).toBe(3)
-   *       })
-   *     })
-   *   `
-   * })
-   * // result.testResults.passed === 1
-   * ```
+   * @param options - Test options
+   * @returns Promise resolving to test results
    */
   test(options: TestOptions): Promise<SandboxResult>
 }
@@ -127,11 +119,11 @@ export interface Sandbox {
  * Options for sandbox.execute()
  */
 export interface ExecuteOptions extends SandboxOptions {
-  /** Script code to execute. The last expression's value is returned. */
+  /** Script code to execute */
   script: string
-  /** Optional module code. Exports become available in the script scope. */
+  /** Optional module code (exports available in script scope) */
   module?: string
-  /** Arguments accessible as `args` object in the script. */
+  /** Arguments accessible as `args` object */
   args?: Record<string, unknown>
 }
 
@@ -139,147 +131,31 @@ export interface ExecuteOptions extends SandboxOptions {
  * Options for sandbox.test()
  */
 export interface TestOptions extends SandboxOptions {
-  /** Module code to test. Exports are available in test scope. */
+  /** Module code to test */
   module: string
-  /** Test code using describe/it/expect syntax. */
+  /** Test code using describe/it/expect syntax */
   tests: string
-  /** Optional filter to run only tests whose name includes this string. */
+  /** Optional filter to run only matching tests */
   filter?: string
 }
 
 // =============================================================================
-// Embedded Sandbox Implementation
+// AI-Evaluate Binding
 // =============================================================================
 
 /**
- * Creates an embedded sandbox using Function constructor with Worker threads.
+ * Cloudflare ai-evaluate binding interface.
  *
- * This sandbox provides:
- * - Timeout enforcement via Worker thread termination
- * - Console output capture
- * - Blocked dangerous globals (eval, Function, process, require, etc.)
- * - Module transformation (ESM exports to CommonJS)
- * - Built-in test framework (describe/it/expect)
+ * This binding provides secure V8 isolate execution.
+ * Configure in wrangler.toml:
  *
- * @returns Sandbox instance
- *
- * @example
- * ```typescript
- * const sandbox = createEmbeddedSandbox()
- *
- * // Execute script
- * const result = await sandbox.execute({
- *   script: 'Math.pow(2, 10)',
- *   timeout: 1000
- * })
- *
- * // Run tests
- * const testResult = await sandbox.test({
- *   module: 'export const add = (a, b) => a + b',
- *   tests: `
- *     it('adds numbers', () => {
- *       expect(add(1, 2)).toBe(3)
- *     })
- *   `
- * })
+ * ```toml
+ * [unsafe.bindings]
+ * [[unsafe.bindings]]
+ * name = "AI_EVALUATE"
+ * type = "service"
+ * service = "ai-evaluate"
  * ```
- */
-export function createEmbeddedSandbox(): Sandbox {
-  return {
-    async execute(options) {
-      const startTime = Date.now()
-      const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS
-
-      // Build combined code: module exports + script
-      let combinedCode = ''
-
-      if (options.module) {
-        combinedCode += transformModuleCode(options.module) + '\n'
-      }
-
-      combinedCode += wrapScriptForReturn(options.script)
-
-      // Execute in worker for reliable timeout enforcement
-      const result = await executeInWorker(
-        combinedCode,
-        options.args ?? {},
-        timeout,
-        options.fetch === true
-      )
-
-      return {
-        success: result.success,
-        value: result.value,
-        logs: result.logs ?? [],
-        duration: Date.now() - startTime,
-        error: result.error ? { message: result.error } : undefined,
-      }
-    },
-
-    async test(options) {
-      const startTime = Date.now()
-      const logs: LogEntry[] = []
-      const timeout = options.timeout ?? DEFAULT_TIMEOUT_MS
-
-      // Create captured console
-      const capturedConsole = createCapturedConsole(logs)
-
-      // Create test framework
-      const { framework, tests, beforeEachFns, afterEachFns } = createTestFramework()
-
-      try {
-        // Build sandbox context with safe globals and test framework
-        const sandbox: Record<string, unknown> = {
-          console: capturedConsole,
-          expect,
-          ...framework,
-          ...SAFE_GLOBALS,
-        }
-
-        // Execute module to get exports
-        const moduleExports = await executeModuleInProcess(options.module, sandbox)
-
-        // Execute test registration code
-        const testSandbox = { ...sandbox, ...moduleExports }
-        await executeScriptInProcess(options.tests, testSandbox, timeout)
-
-        // Run the registered tests
-        const testResults = await runTests(tests, beforeEachFns, afterEachFns, options.filter)
-
-        return {
-          success: testResults.failed === 0,
-          logs,
-          testResults,
-          duration: Date.now() - startTime,
-        }
-      } catch (error) {
-        return {
-          success: false,
-          logs,
-          duration: Date.now() - startTime,
-          error: {
-            message: (error as Error).message,
-            stack: (error as Error).stack,
-          },
-        }
-      }
-    },
-  }
-}
-
-// =============================================================================
-// AI-Evaluate Wrapper
-// =============================================================================
-
-/**
- * Binding interface for ai-evaluate's V8 isolate sandbox.
- *
- * When ai-evaluate is available, use createAiEvaluateSandbox() for
- * stronger security guarantees including:
- * - True V8 isolate (separate heap, no prototype chain access)
- * - Blocked dynamic imports
- * - Memory limits
- * - CPU time limits
  */
 export interface AiEvaluateBinding {
   evaluate(options: {
@@ -292,42 +168,42 @@ export interface AiEvaluateBinding {
     success: boolean
     value?: unknown
     logs: Array<{ level: string; message: string; timestamp: number }>
-    testResults?: {
-      total: number
-      passed: number
-      failed: number
-      skipped: number
-      tests: Array<{ name: string; passed: boolean; error?: string; duration: number }>
-    }
+    testResults?: TestResults
     duration: number
     error?: { message: string; stack?: string }
   }>
 }
 
+// =============================================================================
+// Factory
+// =============================================================================
+
 /**
- * Creates a sandbox that wraps ai-evaluate's V8 isolate.
+ * Creates a sandbox that wraps ai-evaluate.
  *
- * This provides stronger security than the embedded sandbox:
- * - True V8 isolate with separate heap
- * - No prototype chain escapes possible
- * - Blocked dynamic imports
- * - Memory and CPU limits
- *
- * @param binding - The ai-evaluate binding from Cloudflare Workers
- * @returns Sandbox instance wrapping ai-evaluate
+ * @param binding - The ai-evaluate binding from Cloudflare Workers env
+ * @returns Sandbox instance
+ * @throws Error if binding is not provided
  *
  * @example
  * ```typescript
- * // In a Cloudflare Worker
- * const sandbox = createAiEvaluateSandbox(env.AI_EVALUATE)
+ * // In a Cloudflare Worker handler
+ * const sandbox = createSandbox(env.AI_EVALUATE)
  *
  * const result = await sandbox.execute({
- *   script: 'untrustedCode()',
+ *   script: 'return 1 + 1',
  *   timeout: 5000
  * })
  * ```
  */
-export function createAiEvaluateSandbox(binding: AiEvaluateBinding): Sandbox {
+export function createSandbox(binding: AiEvaluateBinding): Sandbox {
+  if (!binding) {
+    throw new Error(
+      'ai-evaluate binding is required. ' +
+      'Configure AI_EVALUATE in wrangler.toml or use miniflare for local development.'
+    )
+  }
+
   return {
     async execute(options) {
       const result = await binding.evaluate({
@@ -365,37 +241,5 @@ export function createAiEvaluateSandbox(binding: AiEvaluateBinding): Sandbox {
   }
 }
 
-// =============================================================================
-// Factory
-// =============================================================================
-
-/**
- * Creates a sandbox instance.
- *
- * If an ai-evaluate binding is provided, uses the V8 isolate for stronger
- * security. Otherwise, falls back to the embedded Function-constructor sandbox.
- *
- * @param binding - Optional ai-evaluate binding for V8 isolate sandbox
- * @returns Sandbox instance
- *
- * @example
- * ```typescript
- * // Embedded sandbox (for trusted code)
- * const sandbox = createSandbox()
- *
- * // AI-evaluate sandbox (for untrusted code)
- * const secureSandbox = createSandbox(env.AI_EVALUATE)
- * ```
- */
-export function createSandbox(binding?: AiEvaluateBinding): Sandbox {
-  if (binding) {
-    return createAiEvaluateSandbox(binding)
-  }
-  return createEmbeddedSandbox()
-}
-
-// Re-export expect for use in sandbox tests
-export { expect }
-
-// Re-export types for external use
-export type { TestResults, TestDetail } from './test-framework'
+// Re-export expect for use in tests
+export { expect } from '../matchers'

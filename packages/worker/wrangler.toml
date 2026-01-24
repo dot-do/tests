@@ -2,7 +2,6 @@ name = "tests-do"
 main = "dist/index.js"
 compatibility_date = "2024-12-01"
 account_id = "b6641681fe423910342b9ffa1364c76d"
-compatibility_flags = ["nodejs_compat"]
 
 # Custom domain routes
 routes = [
@@ -19,8 +18,8 @@ bindings = [
 tag = "v1"
 new_classes = ["TestRunDO"]
 
-# Optional: AI Evaluate binding
-# [unsafe.bindings]
-# - name = "AI_EVALUATE"
-#   type = "service"
-#   service = "ai-evaluate"
+# AI Evaluate binding for secure code execution
+[[unsafe.bindings]]
+name = "AI_EVALUATE"
+type = "service"
+service = "ai-evaluate"

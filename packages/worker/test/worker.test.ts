@@ -694,15 +694,17 @@ describe('CORS', () => {
 
 describe('Durable Object (TestRunDO)', () => {
   let mockState: MockDurableObjectState
+  let mockEnv: ReturnType<typeof createMockEnv>
 
   beforeEach(() => {
     mockState = createMockDurableObjectState()
+    mockEnv = createMockEnv()
     vi.clearAllMocks()
   })
 
   it('persists test run on /run', async () => {
     const { TestRunDO } = await import('../src/index')
-    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState)
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
 
     const request = new Request('http://internal/run', {
       method: 'POST',
@@ -729,7 +731,7 @@ describe('Durable Object (TestRunDO)', () => {
     mockState.storage.get.mockResolvedValue(storedRun)
 
     const { TestRunDO } = await import('../src/index')
-    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState)
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
 
     const request = new Request('http://internal/get', {
       method: 'GET',
@@ -746,7 +748,7 @@ describe('Durable Object (TestRunDO)', () => {
     mockState.storage.get.mockResolvedValue(undefined)
 
     const { TestRunDO } = await import('../src/index')
-    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState)
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
 
     const request = new Request('http://internal/get', {
       method: 'GET',
@@ -761,7 +763,7 @@ describe('Durable Object (TestRunDO)', () => {
 
   it('handles batch execution on /batch', async () => {
     const { TestRunDO } = await import('../src/index')
-    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState)
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
 
     const request = new Request('http://internal/batch', {
       method: 'POST',
@@ -783,7 +785,7 @@ describe('Durable Object (TestRunDO)', () => {
 
   it('returns 404 for unknown path', async () => {
     const { TestRunDO } = await import('../src/index')
-    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState)
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
 
     const request = new Request('http://internal/unknown', {
       method: 'GET',
@@ -804,7 +806,7 @@ describe('Durable Object (TestRunDO)', () => {
     mockState.storage.get.mockResolvedValue(storedRun)
 
     const { TestRunDO } = await import('../src/index')
-    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState)
+    const durableObject = new TestRunDO(mockState as unknown as DurableObjectState, mockEnv as any)
 
     // First request loads from storage
     const request1 = new Request('http://internal/get', { method: 'GET' })

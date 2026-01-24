@@ -23,7 +23,7 @@ import {
   type TestRun,
 } from '@dotdo/tests-core'
 
-import type { TestRunDORunRequest, TestRunDOBatchRequest } from '../types'
+import type { TestRunDORunRequest, TestRunDOBatchRequest, Env } from '../types'
 
 // =============================================================================
 // Durable Object Implementation
@@ -31,6 +31,7 @@ import type { TestRunDORunRequest, TestRunDOBatchRequest } from '../types'
 
 export class TestRunDO implements DurableObject {
   private state: DurableObjectState
+  private env: Env
 
   /**
    * In-memory cache of the run data.
@@ -45,8 +46,9 @@ export class TestRunDO implements DurableObject {
    */
   private loaded = false
 
-  constructor(state: DurableObjectState) {
+  constructor(state: DurableObjectState, env: Env) {
     this.state = state
+    this.env = env
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -76,7 +78,7 @@ export class TestRunDO implements DurableObject {
   private async handleRun(request: Request): Promise<Response> {
     const body = (await request.json()) as TestRunDORunRequest
 
-    const sandbox = createSandbox()
+    const sandbox = this.env.AI_EVALUATE ? createSandbox(this.env.AI_EVALUATE) : undefined
     const runner = createTestRunner({
       baseUrl: body.origin,
       sandbox,
@@ -102,7 +104,7 @@ export class TestRunDO implements DurableObject {
   private async handleBatch(request: Request): Promise<Response> {
     const body = (await request.json()) as TestRunDOBatchRequest
 
-    const sandbox = createSandbox()
+    const sandbox = this.env.AI_EVALUATE ? createSandbox(this.env.AI_EVALUATE) : undefined
     const runner = createTestRunner({
       baseUrl: body.origin,
       sandbox,

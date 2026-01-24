@@ -269,7 +269,11 @@ async function handleTestsExecuteCode(
   const runId = generateRunId()
   const startedAt = new Date().toISOString()
 
-  // Create sandbox (use AI_EVALUATE if available for stronger isolation)
+  // AI_EVALUATE binding is required for code execution
+  if (!context.env.AI_EVALUATE) {
+    throw new InvalidParamsError('AI_EVALUATE binding is not configured. Code execution requires ai-evaluate.')
+  }
+
   const sandbox = createSandbox(context.env.AI_EVALUATE)
 
   // The bundled code is expected to be a self-contained module with tests.

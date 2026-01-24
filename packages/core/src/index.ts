@@ -41,12 +41,13 @@ export {
 // Sandbox
 export {
   createSandbox,
-  createEmbeddedSandbox,
-  createAiEvaluateSandbox,
   type Sandbox,
   type ExecuteOptions,
   type TestOptions,
   type AiEvaluateBinding,
+  type TestResults,
+  type TestDetail,
+  type SandboxResult,
 } from './sandbox'
 
 // Runner

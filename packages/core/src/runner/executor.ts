@@ -526,6 +526,13 @@ async function executeCodeTest(
 ): Promise<Omit<TestResult, 'duration'>> {
   const id = getTestId(test)
 
+  if (!ctx.sandbox) {
+    throw new Error(
+      'Sandbox is required for code tests. ' +
+      'Provide a sandbox via createSandbox(env.AI_EVALUATE) or use miniflare for local testing.'
+    )
+  }
+
   const result = await ctx.sandbox.test({
     module: test.module || test.code,
     tests: test.tests || '',

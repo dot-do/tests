@@ -66,8 +66,8 @@ export interface ExecutionContext {
   retries: number
   /** Timeout in milliseconds for individual tests */
   timeout: number
-  /** Sandbox instance for code tests */
-  sandbox: Sandbox
+  /** Sandbox instance for code tests (required if running code tests) */
+  sandbox?: Sandbox
   /** Fetch implementation for HTTP requests */
   fetch: typeof fetch
   /** Base URL for API requests */
