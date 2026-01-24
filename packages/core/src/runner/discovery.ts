@@ -266,10 +266,10 @@ async function discoverFromRpcSchema(config: DiscoveryConfig): Promise<EndpointD
  * Extracts x-tests from path operations in GET /openapi.json.
  *
  * @param config - Discovery configuration
- * @returns Promise resolving to discovered tests
+ * @returns Promise resolving to discovery result with tests and optional error
  * @internal
  */
-async function discoverFromOpenApi(config: DiscoveryConfig): Promise<TestCase[]> {
+async function discoverFromOpenApi(config: DiscoveryConfig): Promise<EndpointDiscoveryResult> {
   try {
     const response = await config.fetch(`${config.baseUrl}/openapi.json`, {
       method: 'GET',
@@ -277,7 +277,12 @@ async function discoverFromOpenApi(config: DiscoveryConfig): Promise<TestCase[]>
       signal: AbortSignal.timeout(config.timeout),
     })
 
-    if (!response?.ok) return []
+    if (!response?.ok) {
+      return {
+        tests: [],
+        error: createHttpError('openapi', response?.status || 0, response?.statusText),
+      }
+    }
 
     const spec = await response.json() as OpenApiSpec
     const tests: TestCase[] = []
@@ -290,6 +295,7 @@ async function discoverFromOpenApi(config: DiscoveryConfig): Promise<TestCase[]>
           if (httpMethods.includes(method.toLowerCase()) && operation['x-tests']) {
             for (const test of operation['x-tests']) {
               const restTest: RestTestCase = {
+                type: 'rest',
                 id: `openapi.${path}.${method}.${test.name}`,
                 name: test.name,
                 request: {
@@ -306,15 +312,72 @@ async function discoverFromOpenApi(config: DiscoveryConfig): Promise<TestCase[]>
       }
     }
 
-    return tests
-  } catch {
-    return []
+    return { tests }
+  } catch (err) {
+    return {
+      tests: [],
+      error: createDiscoveryError('openapi', err as Error),
+    }
   }
 }
 
 // =============================================================================
 // Main Discovery Function
 // =============================================================================
+
+/**
+ * Discovers tests from all available endpoints with full error reporting.
+ * Queries QA, MCP, RPC Schema, and OpenAPI endpoints in parallel.
+ *
+ * Discovery is resilient to failures - if an endpoint is unavailable or returns
+ * an error, discovery continues with other endpoints. All errors are collected
+ * and returned alongside any successfully discovered tests.
+ *
+ * @param config - Discovery configuration with baseUrl, timeout, headers, and fetch
+ * @returns Promise resolving to DiscoveryResult with tests and any errors
+ *
+ * @example
+ * ```ts
+ * const result = await discoverTestsWithErrors({
+ *   baseUrl: 'https://api.example.com.ai',
+ *   timeout: 30000,
+ *   headers: { 'Authorization': 'Bearer token' },
+ *   fetch: globalThis.fetch,
+ * })
+ *
+ * if (result.errors.length > 0) {
+ *   console.warn('Some endpoints failed:', result.errors)
+ * }
+ * console.log(`Found ${result.tests.length} tests`)
+ * ```
+ */
+export async function discoverTestsWithErrors(config: DiscoveryConfig): Promise<DiscoveryResult> {
+  // Run all discovery methods in parallel for better performance
+  const [qaResult, mcpResult, schemaResult, openapiResult] = await Promise.all([
+    discoverFromQa(config),
+    discoverFromMcp(config),
+    discoverFromRpcSchema(config),
+    discoverFromOpenApi(config),
+  ])
+
+  // Combine all discovered tests
+  const tests = [
+    ...qaResult.tests,
+    ...mcpResult.tests,
+    ...schemaResult.tests,
+    ...openapiResult.tests,
+  ]
+
+  // Collect all errors (filter out undefined)
+  const errors: DiscoveryError[] = [
+    qaResult.error,
+    mcpResult.error,
+    schemaResult.error,
+    openapiResult.error,
+  ].filter((e): e is DiscoveryError => e !== undefined)
+
+  return { tests, errors }
+}
 
 /**
  * Discovers tests from all available endpoints.
@@ -337,14 +400,6 @@ async function discoverFromOpenApi(config: DiscoveryConfig): Promise<TestCase[]>
  * ```
  */
 export async function discoverTests(config: DiscoveryConfig): Promise<TestCase[]> {
-  // Run all discovery methods in parallel for better performance
-  const [qaResult, mcpResult, schemaResult, openapiResult] = await Promise.all([
-    discoverFromQa(config),
-    discoverFromMcp(config),
-    discoverFromRpcSchema(config),
-    discoverFromOpenApi(config),
-  ])
-
-  // Combine all discovered tests (extract tests array from each EndpointDiscoveryResult)
-  return [...qaResult.tests, ...mcpResult.tests, ...schemaResult.tests, ...openapiResult.tests]
+  const result = await discoverTestsWithErrors(config)
+  return result.tests
 }

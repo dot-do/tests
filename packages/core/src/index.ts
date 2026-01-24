@@ -55,6 +55,10 @@ export {
   createTestRunner,
   type TestRunner,
   type TestRunnerOptions,
+  type DiscoveryResult,
+  type DiscoveryError,
+  type DiscoveryErrorType,
+  type DiscoveryEndpoint,
 } from './runner'
 
 // Attestation

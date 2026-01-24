@@ -26,7 +26,15 @@
  */
 
 // Re-export types
-export type { TestRunner, TestRunnerOptions, ExecutionContext } from './types'
+export type {
+  TestRunner,
+  TestRunnerOptions,
+  ExecutionContext,
+  DiscoveryResult,
+  DiscoveryError,
+  DiscoveryErrorType,
+  DiscoveryEndpoint,
+} from './types'
 
 // Re-export sandbox for convenience
 export { createSandbox } from '../sandbox'
@@ -34,8 +42,8 @@ export { createSandbox } from '../sandbox'
 // Internal imports
 import type { TestCase } from '../types'
 import type { Sandbox } from '../sandbox'
-import type { TestRunnerOptions, TestRunner, ExecutionContext } from './types'
-import { discoverTests } from './discovery'
+import type { TestRunnerOptions, TestRunner, ExecutionContext, DiscoveryResult } from './types'
+import { discoverTests, discoverTestsWithErrors } from './discovery'
 import { executeTests } from './executor'
 import { deduplicateTests, applyFilters } from './utils'
 
@@ -199,12 +207,47 @@ export function createTestRunner(options: TestRunnerOptions): TestRunner {
      * ```
      */
     async discover(): Promise<TestCase[]> {
+      const result = await this.discoverWithErrors()
+      return result.tests
+    },
+
+    /**
+     * Discovers available tests from all configured endpoints with full error reporting.
+     *
+     * Unlike discover(), this method returns both tests and any errors that occurred,
+     * allowing callers to distinguish between "no tests found" and "discovery failed".
+     *
+     * Queries multiple endpoints in parallel for resilient discovery:
+     * - POST /qa with tests/list method
+     * - POST /mcp with tools/list method (extracts embedded tests)
+     * - GET /__schema (RPC Schema with method tests)
+     * - GET /openapi.json (OpenAPI with x-tests extensions)
+     *
+     * After collection, tests are:
+     * 1. Deduplicated by ID (first occurrence wins)
+     * 2. Filtered by tags (if configured)
+     * 3. Filtered by excludeTags (if configured)
+     * 4. Filtered by ids (if configured)
+     *
+     * @returns Promise resolving to DiscoveryResult with tests and errors
+     * @throws Error if baseUrl is not configured
+     *
+     * @example
+     * ```ts
+     * const result = await runner.discoverWithErrors()
+     * if (result.errors.length > 0) {
+     *   console.warn('Some endpoints failed:', result.errors)
+     * }
+     * console.log(`Found ${result.tests.length} tests`)
+     * ```
+     */
+    async discoverWithErrors(): Promise<DiscoveryResult> {
       if (!baseUrl) {
         throw new Error('baseUrl is required for discovery')
       }
 
-      // Discover from all endpoints in parallel
-      const rawTests = await discoverTests({
+      // Discover from all endpoints in parallel with error collection
+      const result = await discoverTestsWithErrors({
         baseUrl,
         timeout,
         headers,
@@ -212,10 +255,15 @@ export function createTestRunner(options: TestRunnerOptions): TestRunner {
       })
 
       // Deduplicate by ID (first occurrence wins)
-      const unique = deduplicateTests(rawTests)
+      const unique = deduplicateTests(result.tests)
 
       // Apply configured filters
-      return applyFilters(unique, { tags, excludeTags, ids })
+      const filteredTests = applyFilters(unique, { tags, excludeTags, ids })
+
+      return {
+        tests: filteredTests,
+        errors: result.errors,
+      }
     },
   }
 }

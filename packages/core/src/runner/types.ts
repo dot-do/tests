@@ -3,7 +3,7 @@
  * @description Type definitions for the Test Runner module.
  */
 
-import type { TestCase, RunnerConfig } from '../types'
+import type { TestCase, TestRun, RunnerConfig } from '../types'
 import type { Sandbox } from '../sandbox'
 
 // =============================================================================
@@ -35,6 +35,14 @@ export interface TestRunner {
    * @returns Promise resolving to array of discovered TestCase objects
    */
   discover(): Promise<TestCase[]>
+
+  /**
+   * Discovers available tests from configured endpoints with full error reporting.
+   * Unlike discover(), this method returns both tests and any errors that occurred,
+   * allowing callers to distinguish between "no tests found" and "discovery failed".
+   * @returns Promise resolving to DiscoveryResult with tests and errors
+   */
+  discoverWithErrors(): Promise<DiscoveryResult>
 }
 
 /**
