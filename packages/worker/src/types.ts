@@ -3,6 +3,7 @@
  */
 
 import type { TestCase, TestRun, TestResult } from '@dotdo/tests-core'
+import type { AiEvaluateBinding } from '@dotdo/tests-core/sandbox'
 
 // =============================================================================
 // Environment Types
@@ -10,7 +11,7 @@ import type { TestCase, TestRun, TestResult } from '@dotdo/tests-core'
 
 export interface Env {
   TEST_RUNS: DurableObjectNamespace
-  AI_EVALUATE?: Fetcher
+  AI_EVALUATE?: AiEvaluateBinding
   // Future: Rate limiting configuration
   // RATE_LIMIT_KV?: KVNamespace
 }
@@ -96,6 +97,25 @@ export interface TestsListRunsParams {
 
 export interface TestsValidateParams {
   tests: TestCase[]
+}
+
+export interface TestsExecuteCodeParams {
+  /** Type of execution */
+  type: 'code'
+  /** Bundled test code to execute */
+  code: string
+  /** Target service URL */
+  target: string
+  /** Test timeout in milliseconds */
+  timeout?: number
+  /** Expected results for validation */
+  expect?: {
+    testResults?: {
+      failed?: number
+      passed?: number
+      total?: number
+    }
+  }
 }
 
 // =============================================================================

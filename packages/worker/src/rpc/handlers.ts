@@ -23,6 +23,7 @@ import type {
   TestsDiscoverParams,
   TestsGetRunParams,
   TestsValidateParams,
+  TestsExecuteCodeParams,
 } from '../types'
 
 import { InvalidParamsError, MethodNotFoundError } from '../errors'
@@ -55,6 +56,7 @@ export type RpcHandler = (
 const handlers: Record<string, RpcHandler> = {
   'tests.run': handleTestsRun as RpcHandler,
   'tests.execute': handleTestsExecute as RpcHandler,
+  'tests.executeCode': handleTestsExecuteCode as RpcHandler,
   'tests.batch': handleTestsBatch as RpcHandler,
   'tests.discover': handleTestsDiscover as RpcHandler,
   'tests.getRun': handleTestsGetRun as RpcHandler,
@@ -245,4 +247,90 @@ async function handleTestsList(
 
   const tests = await runner.discover()
   return { tests }
+}
+
+/**
+ * tests.executeCode - Execute bundled vitest code
+ *
+ * Accepts bundled test code from the CLI and executes it
+ * in a sandbox environment with rpc.do pointed at the target.
+ *
+ * Note: The bundled code should be a module that contains test definitions
+ * using describe/it/expect syntax, with the main functionality to test.
+ */
+async function handleTestsExecuteCode(
+  params: TestsExecuteCodeParams | Record<string, unknown>,
+  context: HandlerContext
+): Promise<unknown> {
+  const code = requireParam<string>(params as Record<string, unknown>, 'code')
+  const target = requireParam<string>(params as Record<string, unknown>, 'target')
+  const timeout = optionalParam<number>(params as Record<string, unknown>, 'timeout') || 30000
+
+  const runId = generateRunId()
+  const startedAt = new Date().toISOString()
+
+  // Create sandbox (use AI_EVALUATE if available for stronger isolation)
+  const sandbox = createSandbox(context.env.AI_EVALUATE)
+
+  // The bundled code is expected to be a self-contained module with tests.
+  // We wrap it as a module and execute the tests within.
+  // The code should export test definitions that use describe/it/expect.
+
+  // Execute the bundled test code
+  // The code is treated as a module, and the tests are extracted and run
+  const result = await sandbox.test({
+    module: code,
+    tests: '', // Tests are embedded in the module
+    timeout,
+  })
+
+  // Convert TestDetail[] to TestResult[] format
+  const testDetails = result.testResults?.tests || []
+  const results = testDetails.map((detail, index) => ({
+    id: `test-${index}`,
+    name: detail.name,
+    status: detail.passed ? 'passed' as const : 'failed' as const,
+    duration: detail.duration,
+    assertions: detail.passed
+      ? [{ path: '$', expected: true, actual: true, passed: true }]
+      : [{ path: '$', expected: true, actual: false, passed: false, message: detail.error }],
+    error: detail.error ? { message: detail.error } : undefined,
+  }))
+
+  // Format summary
+  const summary = {
+    total: result.testResults?.total || results.length,
+    passed: result.testResults?.passed || results.filter(r => r.status === 'passed').length,
+    failed: result.testResults?.failed || results.filter(r => r.status === 'failed').length,
+    skipped: result.testResults?.skipped || 0,
+    duration: result.duration,
+  }
+
+  const completedAt = new Date().toISOString()
+
+  // Store result in Durable Object for retrieval
+  const stub = context.env.TEST_RUNS.get(
+    context.env.TEST_RUNS.idFromName(runId)
+  )
+
+  await stub.fetch(
+    new Request('http://internal/store', {
+      method: 'POST',
+      body: JSON.stringify({
+        runId,
+        status: 'completed',
+        summary,
+        results,
+        startedAt,
+        completedAt,
+        duration: result.duration,
+      }),
+    })
+  )
+
+  return {
+    runId,
+    summary,
+    results,
+  }
 }

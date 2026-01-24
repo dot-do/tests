@@ -57,6 +57,8 @@ export class TestRunDO implements DurableObject {
         return this.handleRun(request)
       case '/batch':
         return this.handleBatch(request)
+      case '/store':
+        return this.handleStore(request)
       case '/get':
         return this.handleGet()
       default:
@@ -115,6 +117,20 @@ export class TestRunDO implements DurableObject {
 
     // Return just the results array for batch requests
     return Response.json(this.run.results)
+  }
+
+  /**
+   * Handle /store - Store pre-computed run data (from executeCode)
+   */
+  private async handleStore(request: Request): Promise<Response> {
+    const body = (await request.json()) as TestRun
+
+    this.run = body
+
+    // Persist to storage
+    await this.persistRun()
+
+    return Response.json({ success: true, runId: body.runId })
   }
 
   /**

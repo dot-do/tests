@@ -4,19 +4,27 @@
  * Command-line interface for tests.do - deterministic test execution framework.
  *
  * This CLI provides commands for:
- * - Running tests against a target API
+ * - Running tests against a target API (service discovery)
+ * - Running local vitest files (local or remote execution)
  * - Discovering available tests
  * - Validating test configurations
  *
  * @example
  * ```bash
- * # Run all tests
- * tests run https://api.example.com
+ * # Run tests discovered from a service
+ * tests.do https://api.example.com
+ * tests.do api.example.com
  *
- * # Run tests with specific tags
+ * # Run local vitest files
+ * tests.do ./tests
+ * tests.do ./tests --local
+ * tests.do ./tests --remote
+ *
+ * # Run local tests against a remote service
+ * tests.do ./tests --target https://api.example.com
+ *
+ * # Legacy command format
  * tests run https://api.example.com --tags=smoke,critical --parallel
- *
- * # Discover available tests
  * tests discover https://api.example.com --format=json
  * ```
  *
@@ -24,6 +32,18 @@
  */
 
 import { createTestRunner, type TestRun, type TestResult } from '@dotdo/tests-core'
+import { existsSync, statSync } from 'node:fs'
+import { resolve } from 'node:path'
+
+// Import vitest integration
+import {
+  discoverTestFiles,
+  bundleTests,
+  runLocal,
+  runRemote,
+  checkRemoteAvailable,
+  validateBundledCode,
+} from './vitest/index.js'
 
 // Re-export formatters for external use and testing
 export {
@@ -93,6 +113,82 @@ interface CliOptions {
   format: 'console' | 'json' | 'tap'
   /** Show verbose output */
   verbose: boolean
+  /** Force local execution (vitest) */
+  local: boolean
+  /** Force remote execution (worker) */
+  remote: boolean
+  /** Target service URL for local tests */
+  target?: string
+}
+
+// =============================================================================
+// Target Detection
+// =============================================================================
+
+/**
+ * Checks if a string looks like a URL (has protocol)
+ */
+function isUrl(value: string): boolean {
+  return value.startsWith('http://') || value.startsWith('https://')
+}
+
+/**
+ * Checks if a string looks like a domain (no path separators, has dots)
+ */
+function isDomain(value: string): boolean {
+  // Exclude file paths
+  if (value.startsWith('.') || value.startsWith('/') || value.includes('\\')) {
+    return false
+  }
+  // Check for domain-like pattern (has dots, no spaces)
+  return /^[a-zA-Z0-9]([a-zA-Z0-9-]*\.)+[a-zA-Z]{2,}$/.test(value) ||
+         /^[a-zA-Z0-9-]+\.[a-zA-Z]{2,}/.test(value)
+}
+
+/**
+ * Checks if a string is a file or directory path
+ */
+function isPath(value: string): boolean {
+  // Explicit relative or absolute paths
+  if (value.startsWith('./') || value.startsWith('../') || value.startsWith('/')) {
+    return true
+  }
+  // Windows absolute paths
+  if (/^[a-zA-Z]:[\\/]/.test(value)) {
+    return true
+  }
+  // Check if it exists on the filesystem
+  try {
+    return existsSync(resolve(value))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Normalizes a URL or domain to a full URL
+ */
+function normalizeUrl(value: string): string {
+  if (isUrl(value)) {
+    return value
+  }
+  // Assume https for domains
+  return `https://${value}`
+}
+
+/**
+ * Determines the target type from a string
+ */
+type TargetType = 'url' | 'path' | 'unknown'
+
+function detectTargetType(value: string): TargetType {
+  if (isUrl(value) || isDomain(value)) {
+    return 'url'
+  }
+  if (isPath(value)) {
+    return 'path'
+  }
+  return 'unknown'
 }
 
 // =============================================================================
@@ -188,6 +284,9 @@ function extractOptions(flags: Record<string, string | boolean>): CliOptions {
     token: typeof flags.token === 'string' ? flags.token : undefined,
     format: (flags.format as 'console' | 'json' | 'tap') || 'console',
     verbose: flags.verbose === true,
+    local: flags.local === true,
+    remote: flags.remote === true,
+    target: typeof flags.target === 'string' ? flags.target : undefined,
   }
 }
 
@@ -217,14 +316,23 @@ export function getHelpText(): string {
 tests.do - Deterministic testing framework
 
 Usage:
+  tests.do <target> [options]
   tests <command> [options]
 
+Targets:
+  <url>            Run tests discovered from a service
+  <domain>         Run tests from service (https:// assumed)
+  <path>           Run vitest files from local path
+
 Commands:
-  run <url>        Run all discovered tests
+  run <url>        Run all discovered tests (legacy)
   discover <url>   List all discovered tests
   help             Show this help message
 
 Options:
+  --local          Force local execution (vitest)
+  --remote         Force remote execution (worker)
+  --target=URL     Target service URL for local tests
   --parallel       Run tests in parallel
   --concurrency=N  Max concurrent tests (default: 5)
   --tags=a,b       Only run tests with these tags
@@ -236,7 +344,19 @@ Options:
   --verbose        Show all test details
 
 Examples:
-  tests run https://api.example.com
+  # Run tests from a service
+  tests.do api.example.com
+  tests.do https://api.example.com
+
+  # Run local vitest files
+  tests.do ./tests
+  tests.do ./tests --local
+  tests.do ./tests --remote
+
+  # Run local tests against a remote service
+  tests.do ./tests --target https://api.example.com
+
+  # Legacy command format
   tests run https://api.example.com --tags=smoke --parallel
   tests discover https://api.example.com --format=json
 `
@@ -368,6 +488,270 @@ function helpCommand(): void {
 }
 
 // =============================================================================
+// Vitest Commands
+// =============================================================================
+
+/**
+ * Runs vitest files from a local path.
+ *
+ * @param path - Path to test files or directory
+ * @param flags - Command-line flags
+ */
+async function runVitestCommand(
+  path: string,
+  flags: Record<string, string | boolean>
+): Promise<void> {
+  const options = extractOptions(flags)
+  const absolutePath = resolve(path)
+
+  console.log(colorize(`\nDiscovering tests from ${path}`, 'cyan'))
+  console.log('')
+
+  // Discover test files
+  const files = await discoverTestFiles(absolutePath)
+
+  if (files.length === 0) {
+    console.log(colorize('No test files found.', 'yellow'))
+    console.log('')
+    console.log('Looking for files matching: **/*.test.{ts,js}, **/*.spec.{ts,js}')
+    console.log('')
+    return
+  }
+
+  console.log(colorize(`Found ${files.length} test file(s)`, 'dim'))
+  if (options.verbose) {
+    for (const file of files) {
+      console.log(colorize(`  - ${file}`, 'dim'))
+    }
+  }
+  console.log('')
+
+  // Determine execution mode
+  const useRemote = options.remote || (!options.local && options.target)
+
+  if (useRemote) {
+    await runVitestRemote(files, options)
+  } else {
+    await runVitestLocal(files, options)
+  }
+}
+
+/**
+ * Runs vitest files locally.
+ */
+async function runVitestLocal(
+  files: string[],
+  options: CliOptions
+): Promise<void> {
+  console.log(colorize('Running tests locally with vitest...', 'cyan'))
+  console.log('')
+
+  const spinner = options.format === 'console' && process.stdout.isTTY
+    ? createSpinner('Executing tests...')
+    : null
+
+  try {
+    const result = await runLocal({
+      files,
+      targetUrl: options.target,
+      parallel: options.parallel,
+      concurrency: options.concurrency,
+      timeout: options.timeout,
+      format: options.format,
+      verbose: options.verbose,
+    })
+
+    if (spinner) {
+      spinner.stop()
+    }
+
+    // Output based on format
+    if (options.format === 'json') {
+      console.log(JSON.stringify({
+        summary: result.summary,
+        results: result.results,
+      }, null, 2))
+    } else if (options.format === 'tap') {
+      // TAP output is handled by the reporter
+    }
+
+    // Exit with error code if tests failed
+    if (!result.success) {
+      process.exit(1)
+    }
+  } catch (error) {
+    if (spinner) {
+      spinner.stop()
+    }
+    throw error
+  }
+}
+
+/**
+ * Runs vitest files remotely via worker.
+ */
+async function runVitestRemote(
+  files: string[],
+  options: CliOptions
+): Promise<void> {
+  if (!options.target) {
+    console.error(colorize('Error: --target URL required for remote execution', 'red'))
+    console.error('')
+    console.error('Example: tests.do ./tests --remote --target https://api.example.com')
+    console.error('')
+    process.exit(1)
+  }
+
+  console.log(colorize('Bundling tests for remote execution...', 'cyan'))
+  console.log('')
+
+  const spinner = options.format === 'console' && process.stdout.isTTY
+    ? createSpinner('Bundling...')
+    : null
+
+  try {
+    // Bundle the test files
+    const bundle = await bundleTests(files, {
+      targetUrl: options.target,
+    })
+
+    if (spinner) {
+      spinner.update('Validating bundle...')
+    }
+
+    // Validate the bundle
+    const validation = validateBundledCode(bundle.code)
+
+    if (!validation.valid) {
+      if (spinner) spinner.stop()
+      console.error(colorize('Bundle validation failed:', 'red'))
+      for (const warning of validation.warnings) {
+        console.error(colorize(`  - ${warning}`, 'yellow'))
+      }
+      process.exit(1)
+    }
+
+    if (validation.warnings.length > 0 && options.verbose) {
+      console.log(colorize('Bundle warnings:', 'yellow'))
+      for (const warning of validation.warnings) {
+        console.log(colorize(`  - ${warning}`, 'dim'))
+      }
+    }
+
+    console.log(colorize(`Bundle size: ${(validation.size / 1024).toFixed(2)} KB`, 'dim'))
+    console.log('')
+
+    if (spinner) {
+      spinner.update('Checking remote availability...')
+    }
+
+    // Check if remote is available
+    const remoteAvailable = await checkRemoteAvailable()
+
+    if (!remoteAvailable) {
+      if (spinner) spinner.stop()
+      console.error(colorize('Remote worker not available. Try --local instead.', 'red'))
+      process.exit(1)
+    }
+
+    if (spinner) {
+      spinner.update('Executing tests remotely...')
+    }
+
+    // Execute remotely
+    const result = await runRemote(bundle.code, {
+      targetUrl: options.target,
+      token: options.token,
+      timeout: options.timeout,
+      onProgress: (msg) => {
+        if (spinner) spinner.update(msg)
+      },
+    })
+
+    if (spinner) {
+      spinner.stop()
+    }
+
+    // Output based on format
+    if (options.format === 'json') {
+      console.log(JSON.stringify({
+        runId: result.runId,
+        summary: result.summary,
+        results: result.results,
+        attestation: result.attestation,
+      }, null, 2))
+    } else if (options.format === 'console') {
+      console.log(colorize('Test Results', 'bold'))
+      console.log('')
+
+      for (const testResult of result.results) {
+        console.log(formatTestResult(testResult, options.verbose))
+      }
+
+      console.log('')
+      console.log(colorize(`Run ID: ${result.runId}`, 'dim'))
+
+      const { summary } = result
+      if (summary.failed > 0) {
+        console.log(colorize(`  ${summary.failed} failed`, 'red'))
+      }
+      if (summary.passed > 0) {
+        console.log(colorize(`  ${summary.passed} passed`, 'green'))
+      }
+      if (summary.skipped > 0) {
+        console.log(colorize(`  ${summary.skipped} skipped`, 'yellow'))
+      }
+      console.log(colorize(`  ${summary.total} total`, 'bold'))
+      console.log(colorize(`  ${formatDuration(summary.duration)}`, 'dim'))
+      console.log('')
+    }
+
+    // Exit with error code if tests failed
+    if (!result.success) {
+      process.exit(1)
+    }
+  } catch (error) {
+    if (spinner) {
+      spinner.stop()
+    }
+    throw error
+  }
+}
+
+/**
+ * Smart target handler - detects type and routes appropriately.
+ */
+async function handleTarget(
+  target: string,
+  flags: Record<string, string | boolean>
+): Promise<void> {
+  const targetType = detectTargetType(target)
+
+  switch (targetType) {
+    case 'url':
+      // Service discovery mode
+      await runCommand(normalizeUrl(target), flags)
+      break
+
+    case 'path':
+      // Local vitest mode
+      await runVitestCommand(target, flags)
+      break
+
+    case 'unknown':
+      // Try to be helpful
+      console.error(colorize(`Error: Cannot determine target type for '${target}'`, 'red'))
+      console.error('')
+      console.error('Expected one of:')
+      console.error('  - URL: https://api.example.com')
+      console.error('  - Domain: api.example.com')
+      console.error('  - Path: ./tests or /path/to/tests')
+      console.error('')
+      process.exit(1)
+  }
+}
+
+// =============================================================================
 // Error Handling
 // =============================================================================
 
@@ -435,6 +819,7 @@ async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2))
 
   try {
+    // Handle legacy commands
     switch (args.command) {
       case 'run':
         if (!args.positional[0]) {
@@ -442,7 +827,7 @@ async function main(): Promise<void> {
           process.exit(1)
         }
         await runCommand(args.positional[0], args.flags)
-        break
+        return
 
       case 'discover':
         if (!args.positional[0]) {
@@ -450,19 +835,35 @@ async function main(): Promise<void> {
           process.exit(1)
         }
         await discoverCommand(args.positional[0], args.flags)
-        break
+        return
 
       case 'help':
       case '--help':
       case '-h':
-      case '':
         helpCommand()
-        break
+        return
 
-      default:
-        showUnknownCommandError(args.command)
-        process.exit(1)
+      case '':
+        // No command provided
+        helpCommand()
+        return
     }
+
+    // New target-based routing: treat the command as a target
+    // This enables: tests.do api.example.com, tests.do ./tests
+    const target = args.command
+
+    // Check if it looks like a target (URL, domain, or path)
+    const targetType = detectTargetType(target)
+
+    if (targetType !== 'unknown') {
+      await handleTarget(target, args.flags)
+      return
+    }
+
+    // Unknown command
+    showUnknownCommandError(args.command)
+    process.exit(1)
   } catch (error) {
     console.error(formatError(error, args.flags.verbose === true))
     process.exit(1)
