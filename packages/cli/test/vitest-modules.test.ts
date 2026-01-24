@@ -257,22 +257,35 @@ describe('vitest/bundle', () => {
       expect(result.meta.size).toBeGreaterThan(0)
     })
 
-    it('injects TARGET_URL safely via JSON.stringify', async () => {
+    it('rejects URLs with dangerous characters', async () => {
       const { bundleTests } = await import('../src/vitest/bundle.js')
 
       const testFile = join(tempDir, 'env.test.ts')
       // Use TARGET_URL as a side effect to prevent tree-shaking
       writeFileSync(testFile, 'globalThis.__target = process.env.TARGET_URL;')
 
-      // Test with a URL containing special characters
+      // Test with a URL containing special characters (quotes)
+      await expect(
+        bundleTests([testFile], {
+          targetUrl: 'https://example.com/path?q="test"&a=b',
+        })
+      ).rejects.toThrow('Invalid URL: URL contains potentially dangerous characters')
+    })
+
+    it('injects TARGET_URL when provided', async () => {
+      const { bundleTests } = await import('../src/vitest/bundle.js')
+
+      const testFile = join(tempDir, 'env.test.ts')
+      // Use TARGET_URL as a side effect to prevent tree-shaking
+      writeFileSync(testFile, 'globalThis.__target = process.env.TARGET_URL;')
+
+      // Test with a valid URL
       const result = await bundleTests([testFile], {
-        targetUrl: 'https://example.com/path?q="test"&a=b',
+        targetUrl: 'https://example.com/api/v1',
       })
 
-      // The bundled code should contain the properly escaped URL
-      expect(result.code).toContain('https://example.com/path?q=')
-      // The quotes inside the URL should be escaped (not breaking the string)
-      expect(result.code).toContain('example.com')
+      // The bundled code should contain the properly injected URL
+      expect(result.code).toContain('https://example.com/api/v1')
     })
 
     it('externalizes runtime modules', async () => {
