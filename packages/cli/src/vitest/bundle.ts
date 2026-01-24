@@ -119,7 +119,7 @@ export async function bundleTests(
     define: {
       'process.env.NODE_ENV': '"test"',
       ...(options.targetUrl
-        ? { 'process.env.TARGET_URL': `"${options.targetUrl}"` }
+        ? { 'process.env.TARGET_URL': JSON.stringify(options.targetUrl) }
         : {}),
       ...(options.define || {}),
     },

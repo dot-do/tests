@@ -28,6 +28,69 @@ export interface ReporterOptions {
 }
 
 /**
+ * Converts a vitest task result to tests.do format.
+ * Shared by all reporter implementations.
+ */
+export function convertTaskResult(
+  id: string,
+  result: { state?: string; duration?: number; errors?: unknown[] },
+  meta?: Record<string, unknown>
+): TestResult | null {
+  const state = result.state
+  if (!state || state === 'run') return null
+
+  const status: TestResult['status'] =
+    state === 'pass' ? 'passed' :
+    state === 'fail' ? 'failed' :
+    state === 'skip' ? 'skipped' :
+    'failed'
+
+  const assertions: AssertionResult[] = []
+  const testName = (meta?.name as string) || id
+
+  // Extract error information for failures
+  if (result.errors && result.errors.length > 0) {
+    for (const error of result.errors) {
+      const err = error as { message?: string; expected?: unknown; actual?: unknown }
+      assertions.push({
+        path: '$',
+        expected: err.expected,
+        actual: err.actual,
+        passed: false,
+        message: err.message || 'Test failed',
+      })
+    }
+  } else if (status === 'passed') {
+    assertions.push({
+      path: '$',
+      expected: true,
+      actual: true,
+      passed: true,
+    })
+  }
+
+  // Extract error details
+  let errorObj: TestResult['error'] = undefined
+  if (status === 'failed' && result.errors?.[0]) {
+    const firstError = result.errors[0] as { message?: string; stack?: string; code?: string }
+    errorObj = {
+      message: firstError.message || String(firstError),
+      stack: firstError.stack,
+      code: firstError.code,
+    }
+  }
+
+  return {
+    id,
+    name: testName,
+    status,
+    duration: result.duration || 0,
+    assertions,
+    error: errorObj,
+  }
+}
+
+/**
  * Custom vitest reporter that outputs tests.do format.
  */
 export class TestsDoReporter implements Reporter {
@@ -114,58 +177,7 @@ export class TestsDoReporter implements Reporter {
     result: { state?: string; duration?: number; errors?: unknown[] },
     meta?: Record<string, unknown>
   ): TestResult | null {
-    const state = result.state
-    if (!state || state === 'run') return null
-
-    const status: TestResult['status'] =
-      state === 'pass' ? 'passed' :
-      state === 'fail' ? 'failed' :
-      state === 'skip' ? 'skipped' :
-      'failed'
-
-    const assertions: AssertionResult[] = []
-    const testName = (meta?.name as string) || id
-
-    // Extract error information for failures
-    if (result.errors && result.errors.length > 0) {
-      for (const error of result.errors) {
-        const err = error as { message?: string; expected?: unknown; actual?: unknown }
-        assertions.push({
-          path: '$',
-          expected: err.expected,
-          actual: err.actual,
-          passed: false,
-          message: err.message || 'Test failed',
-        })
-      }
-    } else if (status === 'passed') {
-      assertions.push({
-        path: '$',
-        expected: true,
-        actual: true,
-        passed: true,
-      })
-    }
-
-    // Extract error details
-    let errorObj: TestResult['error'] = undefined
-    if (status === 'failed' && result.errors?.[0]) {
-      const firstError = result.errors[0] as { message?: string; stack?: string; code?: string }
-      errorObj = {
-        message: firstError.message || String(firstError),
-        stack: firstError.stack,
-        code: firstError.code,
-      }
-    }
-
-    return {
-      id,
-      name: testName,
-      status,
-      duration: result.duration || 0,
-      assertions,
-      error: errorObj,
-    }
+    return convertTaskResult(id, result, meta)
   }
 
   /**
@@ -252,7 +264,16 @@ export function createJsonReporter(options: { onResult?: (result: TestResult) =>
   return {
     onInit: () => {},
     onCollected: () => {},
-    onTaskUpdate: () => {},
+    onTaskUpdate: (packs: TaskResultPack[]) => {
+      for (const [id, result, meta] of packs) {
+        if (!result?.state || result.state === 'run') continue
+        const testResult = convertTaskResult(id, result, meta as unknown as Record<string, unknown>)
+        if (testResult) {
+          results.push(testResult)
+          options.onResult?.(testResult)
+        }
+      }
+    },
     onFinished: () => {
       console.log(JSON.stringify({ results }, null, 2))
     },
@@ -273,7 +294,28 @@ export function createTapReporter(options: { onResult?: (result: TestResult) => 
       const count = files?.reduce((sum, f) => sum + countTests(f), 0) || 0
       console.log(`1..${count}`)
     },
-    onTaskUpdate: () => {},
+    onTaskUpdate: (packs: TaskResultPack[]) => {
+      for (const [id, result, meta] of packs) {
+        if (!result?.state || result.state === 'run') continue
+        const testResult = convertTaskResult(id, result, meta as unknown as Record<string, unknown>)
+        if (testResult) {
+          testNumber++
+          if (testResult.status === 'passed') {
+            console.log(`ok ${testNumber} - ${testResult.name}`)
+          } else if (testResult.status === 'skipped') {
+            console.log(`ok ${testNumber} - ${testResult.name} # SKIP`)
+          } else {
+            console.log(`not ok ${testNumber} - ${testResult.name}`)
+            if (testResult.error?.message) {
+              console.log(`  ---`)
+              console.log(`  message: ${testResult.error.message}`)
+              console.log(`  ...`)
+            }
+          }
+          options.onResult?.(testResult)
+        }
+      }
+    },
     onFinished: () => {},
   }
 }
