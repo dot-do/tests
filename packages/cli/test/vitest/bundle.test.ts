@@ -1,15 +1,12 @@
 /**
- * Security tests for packages/cli/src/vitest/bundle.ts
+ * Tests for packages/cli/src/vitest/bundle.ts
  *
- * These tests attempt code injection via malicious targetUrl values.
- * They are designed to FAIL initially (TDD RED phase) because URL validation
- * does not yet exist in the bundler.
+ * Tests cover:
+ * - bundleTests() - esbuild bundling with URL validation
+ * - wrapWithTestFramework() - test framework wrapper generation
+ * - estimateBundleComplexity() - complexity estimation
  *
- * The bundleTests function uses JSON.stringify for targetUrl, which provides
- * some protection, but these tests verify that malicious URLs are rejected
- * BEFORE they reach the bundling stage.
- *
- * Security requirements:
+ * Security tests verify:
  * 1. URLs must be validated before being passed to esbuild define
  * 2. Only valid HTTP/HTTPS URLs should be accepted
  * 3. Embedded quotes, newlines, and special characters should be rejected
@@ -548,5 +545,371 @@ describe('vitest/bundle - URL Injection Attack Prevention', () => {
       await expect(bundleTests([testFile], { targetUrl: maliciousUrl }))
         .rejects.toThrow(/invalid.*url/i)
     })
+  })
+})
+
+// =============================================================================
+// wrapWithTestFramework() tests
+// =============================================================================
+
+describe('wrapWithTestFramework', () => {
+  it('wraps bundled code with test framework globals', async () => {
+    const { wrapWithTestFramework } = await import('../../src/vitest/bundle.js')
+
+    const bundledCode = 'console.log("test");'
+    const wrapped = wrapWithTestFramework(bundledCode)
+
+    expect(wrapped).toContain('describe')
+    expect(wrapped).toContain('it')
+    expect(wrapped).toContain('expect')
+    expect(wrapped).toContain('beforeAll')
+    expect(wrapped).toContain('afterAll')
+    expect(wrapped).toContain('beforeEach')
+    expect(wrapped).toContain('afterEach')
+  })
+
+  it('includes the bundled code in output', async () => {
+    const { wrapWithTestFramework } = await import('../../src/vitest/bundle.js')
+
+    const bundledCode = 'const myTest = "unique-string-12345";'
+    const wrapped = wrapWithTestFramework(bundledCode)
+
+    expect(wrapped).toContain('unique-string-12345')
+    expect(wrapped).toContain(bundledCode)
+  })
+
+  it('initializes test results collector', async () => {
+    const { wrapWithTestFramework } = await import('../../src/vitest/bundle.js')
+
+    const wrapped = wrapWithTestFramework('// code')
+
+    expect(wrapped).toContain('__testResults__')
+    expect(wrapped).toContain('[]')
+  })
+
+  it('references globalThis.__vitest__', async () => {
+    const { wrapWithTestFramework } = await import('../../src/vitest/bundle.js')
+
+    const wrapped = wrapWithTestFramework('// code')
+
+    expect(wrapped).toContain('globalThis.__vitest__')
+  })
+
+  it('handles empty bundled code', async () => {
+    const { wrapWithTestFramework } = await import('../../src/vitest/bundle.js')
+
+    const wrapped = wrapWithTestFramework('')
+
+    expect(wrapped).toBeDefined()
+    expect(wrapped.length).toBeGreaterThan(0)
+  })
+
+  it('handles multiline bundled code', async () => {
+    const { wrapWithTestFramework } = await import('../../src/vitest/bundle.js')
+
+    const bundledCode = `
+      describe('test', () => {
+        it('works', () => {
+          expect(true).toBe(true);
+        });
+      });
+    `
+    const wrapped = wrapWithTestFramework(bundledCode)
+
+    expect(wrapped).toContain(bundledCode)
+  })
+
+  it('returns results at the end', async () => {
+    const { wrapWithTestFramework } = await import('../../src/vitest/bundle.js')
+
+    const wrapped = wrapWithTestFramework('// code')
+
+    // The last non-whitespace line should reference results
+    const lines = wrapped.trim().split('\n')
+    const lastLine = lines[lines.length - 1].trim()
+    expect(lastLine).toContain('__testResults__')
+  })
+})
+
+// =============================================================================
+// estimateBundleComplexity() tests
+// =============================================================================
+
+describe('estimateBundleComplexity', () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'tests-do-bundle-complexity-'))
+  })
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('returns file count plus size-based points', async () => {
+    const { estimateBundleComplexity } = await import('../../src/vitest/bundle.js')
+
+    const file1 = join(tempDir, 'test1.ts')
+    const file2 = join(tempDir, 'test2.ts')
+    writeFileSync(file1, 'test("1", () => {})')
+    writeFileSync(file2, 'test("2", () => {})')
+
+    const complexity = await estimateBundleComplexity([file1, file2])
+
+    // 2 files + 0 points for small size = 2
+    expect(complexity).toBeGreaterThanOrEqual(2)
+  })
+
+  it('returns 0 for empty file array', async () => {
+    const { estimateBundleComplexity } = await import('../../src/vitest/bundle.js')
+
+    const complexity = await estimateBundleComplexity([])
+
+    expect(complexity).toBe(0)
+  })
+
+  it('handles single file', async () => {
+    const { estimateBundleComplexity } = await import('../../src/vitest/bundle.js')
+
+    const file = join(tempDir, 'single.ts')
+    writeFileSync(file, 'test("single", () => {})')
+
+    const complexity = await estimateBundleComplexity([file])
+
+    // 1 file + small size = 1
+    expect(complexity).toBeGreaterThanOrEqual(1)
+  })
+
+  it('increases complexity for larger files', async () => {
+    const { estimateBundleComplexity } = await import('../../src/vitest/bundle.js')
+
+    const smallFile = join(tempDir, 'small.ts')
+    const largeFile = join(tempDir, 'large.ts')
+
+    writeFileSync(smallFile, 'x')
+    writeFileSync(largeFile, 'x'.repeat(20000)) // 20KB
+
+    const smallComplexity = await estimateBundleComplexity([smallFile])
+    const largeComplexity = await estimateBundleComplexity([largeFile])
+
+    // Large file should have higher complexity due to size
+    expect(largeComplexity).toBeGreaterThan(smallComplexity)
+  })
+
+  it('adds 1 point per 10KB', async () => {
+    const { estimateBundleComplexity } = await import('../../src/vitest/bundle.js')
+
+    const file = join(tempDir, 'sized.ts')
+    writeFileSync(file, 'x'.repeat(25000)) // 25KB = 2 points for size
+
+    const complexity = await estimateBundleComplexity([file])
+
+    // 1 file + 2 size points = 3
+    expect(complexity).toBe(3)
+  })
+
+  it('handles non-existent files gracefully', async () => {
+    const { estimateBundleComplexity } = await import('../../src/vitest/bundle.js')
+
+    const nonExistent = join(tempDir, 'does-not-exist.ts')
+
+    const complexity = await estimateBundleComplexity([nonExistent])
+
+    // 1 file, but 0 size since unreadable = 1
+    expect(complexity).toBe(1)
+  })
+
+  it('handles mix of readable and unreadable files', async () => {
+    const { estimateBundleComplexity } = await import('../../src/vitest/bundle.js')
+
+    const readable = join(tempDir, 'readable.ts')
+    const nonExistent = join(tempDir, 'nonexistent.ts')
+
+    writeFileSync(readable, 'test content')
+
+    const complexity = await estimateBundleComplexity([readable, nonExistent])
+
+    // 2 files, small size
+    expect(complexity).toBe(2)
+  })
+})
+
+// =============================================================================
+// bundleTests() - Unit tests (non-security)
+// =============================================================================
+
+describe('bundleTests - Unit tests', () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'tests-do-bundle-unit-'))
+  })
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true })
+  })
+
+  it('throws error for empty file array', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    await expect(bundleTests([])).rejects.toThrow('No test files to bundle')
+  })
+
+  it('returns BundleResult with required fields', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'test.ts')
+    // Use side-effect code to prevent tree-shaking
+    writeFileSync(testFile, 'console.log("test running"); globalThis.__test = 42;')
+
+    const result = await bundleTests([testFile])
+
+    expect(result.code).toBeDefined()
+    expect(typeof result.code).toBe('string')
+    expect(result.files).toBeDefined()
+    expect(Array.isArray(result.files)).toBe(true)
+    expect(result.meta).toBeDefined()
+    expect(result.meta.size).toBeGreaterThan(0)
+    expect(result.meta.moduleCount).toBe(1)
+  })
+
+  it('bundles multiple files', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const file1 = join(tempDir, 'test1.ts')
+    const file2 = join(tempDir, 'test2.ts')
+    // Use side-effect code to prevent tree-shaking
+    writeFileSync(file1, 'globalThis.__a = 1;')
+    writeFileSync(file2, 'globalThis.__b = 2;')
+
+    const result = await bundleTests([file1, file2])
+
+    expect(result.meta.moduleCount).toBe(2)
+    expect(result.files).toContain(file1)
+    expect(result.files).toContain(file2)
+  })
+
+  it('sets NODE_ENV to test', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'env.ts')
+    // Use side-effect code that references process.env.NODE_ENV
+    writeFileSync(testFile, 'globalThis.__env = process.env.NODE_ENV;')
+
+    const result = await bundleTests([testFile])
+
+    // The define should replace process.env.NODE_ENV with "test"
+    expect(result.code).toContain('"test"')
+  })
+
+  it('externalizes vitest', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'vitest-import.ts')
+    // Use import with side-effect to prevent tree-shaking
+    writeFileSync(testFile, `import { describe } from 'vitest'; describe('test', () => {});`)
+
+    const result = await bundleTests([testFile])
+
+    // vitest should remain as an external import, not bundled
+    expect(result.code).toContain('vitest')
+  })
+
+  it('externalizes rpc.do', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'rpc-import.ts')
+    // Use import with side-effect to prevent tree-shaking
+    writeFileSync(testFile, `import { Client } from 'rpc.do'; globalThis.__client = Client;`)
+
+    const result = await bundleTests([testFile])
+
+    // rpc.do should remain as an external import
+    expect(result.code).toContain('rpc.do')
+  })
+
+  it('accepts custom external modules', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'custom-external.ts')
+    // Use import with side-effect to prevent tree-shaking
+    writeFileSync(testFile, `import lodash from 'lodash'; globalThis._ = lodash;`)
+
+    const result = await bundleTests([testFile], { external: ['lodash'] })
+
+    // lodash should remain as an external import
+    expect(result.code).toContain('lodash')
+  })
+
+  it('minifies when option enabled', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'minify.ts')
+    // Use function with side-effect (console.log) to prevent tree-shaking
+    writeFileSync(testFile, `
+      function veryLongFunctionNameThatShouldBeMinified() {
+        const anotherVeryLongVariableName = 42;
+        console.log(anotherVeryLongVariableName);
+        return anotherVeryLongVariableName;
+      }
+      veryLongFunctionNameThatShouldBeMinified();
+    `)
+
+    const unminified = await bundleTests([testFile], { minify: false })
+    const minified = await bundleTests([testFile], { minify: true })
+
+    expect(minified.meta.size).toBeLessThan(unminified.meta.size)
+  })
+
+  it('accepts custom define values', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'define.ts')
+    // Use side-effect to prevent tree-shaking
+    writeFileSync(testFile, 'globalThis.__value = __MY_CUSTOM_VALUE__;')
+
+    const result = await bundleTests([testFile], {
+      define: { '__MY_CUSTOM_VALUE__': '"custom-value-123"' },
+    })
+
+    expect(result.code).toContain('custom-value-123')
+  })
+
+  it('produces ESM format output', async () => {
+    const { bundleTests } = await import('../../src/vitest/bundle.js')
+
+    const testFile = join(tempDir, 'esm.ts')
+    // Use side-effect code
+    writeFileSync(testFile, 'console.log("esm module");')
+
+    const result = await bundleTests([testFile])
+
+    // ESM format uses export statements or doesn't have require()
+    expect(result.code).not.toContain('require(')
+    expect(result.code).not.toContain('module.exports')
+  })
+})
+
+// =============================================================================
+// Module exports tests
+// =============================================================================
+
+describe('bundle module exports', () => {
+  it('exports bundleTests function', async () => {
+    const bundle = await import('../../src/vitest/bundle.js')
+
+    expect(typeof bundle.bundleTests).toBe('function')
+  })
+
+  it('exports wrapWithTestFramework function', async () => {
+    const bundle = await import('../../src/vitest/bundle.js')
+
+    expect(typeof bundle.wrapWithTestFramework).toBe('function')
+  })
+
+  it('exports estimateBundleComplexity function', async () => {
+    const bundle = await import('../../src/vitest/bundle.js')
+
+    expect(typeof bundle.estimateBundleComplexity).toBe('function')
   })
 })
