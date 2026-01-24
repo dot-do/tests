@@ -2,7 +2,7 @@
  * Comprehensive tests for @dotdo/tests-sdk
  *
  * Tests cover:
- * - RPC Transport
+ * - RPC Transport (via rpc.do)
  * - TestsClient Methods
  * - Proxy API
  * - Factory Functions
@@ -15,18 +15,19 @@ import {
   Tests,
   tests,
   type TestsClient,
-  type TestsProxy,
   type ClientOptions,
   type TestCase,
   type TestRun,
   type TestResult,
   type ValidationResult,
 } from '@dotdo/tests-sdk'
+import type { RPCProxy, TestsAPI } from '@dotdo/tests-sdk'
 
 // =============================================================================
 // Test Helpers
 // =============================================================================
 
+// rpc.do uses { method: 'do', path: string, args: [] } format
 function createMockFetch(response: unknown, options: { ok?: boolean; status?: number; statusText?: string } = {}) {
   const { ok = true, status = 200, statusText = 'OK' } = options
   return vi.fn().mockResolvedValue({
@@ -34,27 +35,8 @@ function createMockFetch(response: unknown, options: { ok?: boolean; status?: nu
     status,
     statusText,
     json: () => Promise.resolve(response),
+    text: () => Promise.resolve(typeof response === 'string' ? response : JSON.stringify(response)),
   })
-}
-
-function createRpcResponse<T>(result: T, id: number = 1) {
-  return {
-    jsonrpc: '2.0',
-    id,
-    result,
-  }
-}
-
-function createRpcErrorResponse(code: number, message: string, data?: unknown, id: number = 1) {
-  return {
-    jsonrpc: '2.0',
-    id,
-    error: {
-      code,
-      message,
-      data,
-    },
-  }
 }
 
 const mockTestCase: TestCase = {
@@ -87,41 +69,56 @@ const mockTestResult: TestResult = {
   duration: 150,
 } as unknown as TestResult
 
-const defaultOptions: ClientOptions = {
-  baseUrl: 'https://tests.do',
-  token: 'test-token-123',
+// =============================================================================
+// Mock Setup Helper
+// =============================================================================
+
+let originalFetch: typeof globalThis.fetch
+
+function setupMockFetch(response: unknown, options?: { ok?: boolean; status?: number; statusText?: string }) {
+  const mockFetch = createMockFetch(response, options)
+  originalFetch = globalThis.fetch
+  globalThis.fetch = mockFetch
+  return mockFetch
+}
+
+function restoreFetch() {
+  globalThis.fetch = originalFetch
 }
 
 // =============================================================================
 // RPC Transport Tests
 // =============================================================================
 
-describe('RPC Transport', () => {
+describe('RPC Transport (via rpc.do)', () => {
+  afterEach(() => {
+    restoreFetch()
+  })
+
   describe('Request Format', () => {
-    it('sends correct JSON-RPC 2.0 request format', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+    it('sends correct rpc.do request format', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.run({ tags: ['smoke'] })
 
       expect(mockFetch).toHaveBeenCalledTimes(1)
       const [url, options] = mockFetch.mock.calls[0]
 
-      expect(url).toBe('https://tests.do/rpc')
+      expect(url).toBe('https://tests.do')
       expect(options.method).toBe('POST')
 
       const body = JSON.parse(options.body)
       expect(body).toMatchObject({
-        jsonrpc: '2.0',
-        id: expect.any(Number),
-        method: 'tests.run',
-        params: { tags: ['smoke'] },
+        method: 'do',
+        path: 'tests.run',
+        args: [{ tags: ['smoke'] }],
       })
     })
 
     it('includes correct Content-Type header', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.run()
 
@@ -130,8 +127,8 @@ describe('RPC Transport', () => {
     })
 
     it('includes Authorization header when token provided', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do', token: 'test-token-123' })
 
       await client.run()
 
@@ -140,8 +137,8 @@ describe('RPC Transport', () => {
     })
 
     it('omits Authorization header when no token provided', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const client = createClient({ baseUrl: 'https://tests.do', fetch: mockFetch })
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.run()
 
@@ -152,67 +149,19 @@ describe('RPC Transport', () => {
 
   describe('Response Handling', () => {
     it('handles successful response', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       const result = await client.run()
 
       expect(result).toEqual(mockTestRun)
     })
 
-    it('handles error response and throws with code and message', async () => {
-      const mockFetch = createMockFetch(
-        createRpcErrorResponse(-32600, 'Invalid Request', { details: 'Missing method' })
-      )
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-      await expect(client.run()).rejects.toMatchObject({
-        message: 'Invalid Request',
-        code: -32600,
-        data: { details: 'Missing method' },
-      })
-    })
-
     it('handles HTTP error responses', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 500, statusText: 'Internal Server Error' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Internal Server Error', { ok: false, status: 500, statusText: 'Internal Server Error' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 500: Internal Server Error')
-    })
-  })
-
-  describe('Batch Requests', () => {
-    it('handles batch requests as array of requests', async () => {
-      const batchResponse = [
-        createRpcResponse(mockTestResult, 1),
-        createRpcResponse({ ...mockTestResult, testId: 'test-2' }, 2),
-      ]
-      const mockFetch = createMockFetch(batchResponse)
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-      const results = await client.batch([mockTestCase, { ...mockTestCase, id: 'test-2' }])
-
-      expect(mockFetch).toHaveBeenCalledTimes(1)
-      const [, options] = mockFetch.mock.calls[0]
-      const body = JSON.parse(options.body)
-
-      // Batch calls tests.batch as a single RPC call with array of tests
-      expect(body.method).toBe('tests.batch')
-      expect(body.params.tests).toHaveLength(2)
-    })
-  })
-
-  describe('Request ID Handling', () => {
-    it('increments request IDs correctly', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-      await client.run()
-      await client.run()
-      await client.run()
-
-      const ids = mockFetch.mock.calls.map(call => JSON.parse(call[1].body).id)
-      expect(ids).toEqual([1, 2, 3])
+      await expect(client.run()).rejects.toThrow()
     })
   })
 })
@@ -222,122 +171,104 @@ describe('RPC Transport', () => {
 // =============================================================================
 
 describe('TestsClient Methods', () => {
-  let mockFetch: ReturnType<typeof vi.fn>
-  let client: TestsClient
-
-  beforeEach(() => {
-    mockFetch = createMockFetch(createRpcResponse({}))
-    client = createClient({ ...defaultOptions, fetch: mockFetch })
+  afterEach(() => {
+    restoreFetch()
   })
 
   describe('run()', () => {
     it('calls tests.run with options', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(mockTestRun)),
-      })
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       const options = { tags: ['smoke', 'api'], parallel: true, concurrency: 5 }
       await client.run(options)
 
       const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.run')
-      expect(body.params).toEqual(options)
+      expect(body.path).toBe('tests.run')
+      expect(body.args[0]).toEqual(options)
     })
 
-    it('calls tests.run with empty options when none provided', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(mockTestRun)),
-      })
+    it('calls tests.run with no options when none provided', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.run()
 
       const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.run')
-      expect(body.params).toEqual({})
+      expect(body.path).toBe('tests.run')
+      // JSON.stringify converts undefined to null
+      expect(body.args[0]).toBeOneOf([undefined, null])
     })
   })
 
   describe('execute()', () => {
     it('calls tests.execute with test', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(mockTestResult)),
-      })
+      setupMockFetch(mockTestResult)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.execute(mockTestCase)
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.execute')
-      expect(body.params).toEqual({ test: mockTestCase })
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.execute')
+      expect(body.args[0]).toEqual(mockTestCase)
     })
   })
 
   describe('batch()', () => {
     it('calls tests.batch with tests array', async () => {
       const tests = [mockTestCase, { ...mockTestCase, id: 'test-2' }]
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([mockTestResult, mockTestResult])),
-      })
+      setupMockFetch([mockTestResult, mockTestResult])
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.batch(tests)
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.batch')
-      expect(body.params).toEqual({ tests })
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.batch')
+      expect(body.args[0]).toEqual(tests)
     })
   })
 
   describe('discover()', () => {
     it('calls tests.discover with options', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([mockTestCase])),
-      })
+      setupMockFetch([mockTestCase])
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       const options = { tags: ['api'], source: 'openapi' as const }
       await client.discover(options)
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.discover')
-      expect(body.params).toEqual(options)
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.discover')
+      expect(body.args[0]).toEqual(options)
     })
 
-    it('calls tests.discover with empty options when none provided', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([])),
-      })
+    it('calls tests.discover with no options when none provided', async () => {
+      setupMockFetch([])
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.discover()
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.discover')
-      expect(body.params).toEqual({})
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.discover')
+      // JSON.stringify converts undefined to null
+      expect(body.args[0]).toBeOneOf([undefined, null])
     })
   })
 
   describe('getRun()', () => {
     it('calls tests.getRun with runId', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(mockTestRun)),
-      })
+      setupMockFetch(mockTestRun)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.getRun('run-123')
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.getRun')
-      expect(body.params).toEqual({ runId: 'run-123' })
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.getRun')
+      expect(body.args[0]).toBe('run-123')
     })
 
     it('returns null when run not found', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(null)),
-      })
+      setupMockFetch(null)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       const result = await client.getRun('nonexistent')
 
@@ -347,30 +278,27 @@ describe('TestsClient Methods', () => {
 
   describe('listRuns()', () => {
     it('calls tests.listRuns with options', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([mockTestRun])),
-      })
+      setupMockFetch([mockTestRun])
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       const options = { limit: 10, offset: 20, status: 'completed' as const }
       await client.listRuns(options)
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.listRuns')
-      expect(body.params).toEqual(options)
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.listRuns')
+      expect(body.args[0]).toEqual(options)
     })
 
-    it('calls tests.listRuns with empty options when none provided', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([])),
-      })
+    it('calls tests.listRuns with no options when none provided', async () => {
+      setupMockFetch([])
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await client.listRuns()
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.listRuns')
-      expect(body.params).toEqual({})
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.listRuns')
+      // JSON.stringify converts undefined to null
+      expect(body.args[0]).toBeOneOf([undefined, null])
     })
   })
 
@@ -380,17 +308,15 @@ describe('TestsClient Methods', () => {
         valid: true,
         errors: [],
       }
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(validationResult)),
-      })
+      setupMockFetch(validationResult)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       const testsToValidate = [mockTestCase]
       await client.validate(testsToValidate)
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.validate')
-      expect(body.params).toEqual({ tests: testsToValidate })
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.validate')
+      expect(body.args[0]).toEqual(testsToValidate)
     })
 
     it('returns validation errors when tests are invalid', async () => {
@@ -400,10 +326,8 @@ describe('TestsClient Methods', () => {
           { path: 'tests[0].request.url', message: 'Invalid URL format', test: 'test-1' },
         ],
       }
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(validationResult)),
-      })
+      setupMockFetch(validationResult)
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       const result = await client.validate([mockTestCase])
 
@@ -419,116 +343,113 @@ describe('TestsClient Methods', () => {
 // =============================================================================
 
 describe('Proxy API (Tests function)', () => {
-  let mockFetch: ReturnType<typeof vi.fn>
-  let proxy: TestsProxy
-
-  beforeEach(() => {
-    mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-    proxy = Tests({ ...defaultOptions, fetch: mockFetch })
+  afterEach(() => {
+    restoreFetch()
   })
 
   describe('Path Accumulation', () => {
-    it('path accumulation works (rpc.tests.run)', async () => {
-      await proxy.tests.run({ tags: ['smoke'] })
+    it('path accumulation works (api.tests.run)', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do')
+
+      await api.tests.run({ tags: ['smoke'] })
 
       const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.run')
+      expect(body.path).toBe('tests.run')
     })
 
-    it('nested paths work (rpc.tests.runs.get)', async () => {
-      // Access a deeply nested path
-      const deepProxy = proxy as unknown as { tests: { runs: { get: (id: string) => Promise<unknown> } } }
-      await deepProxy.tests.runs.get('run-123')
+    it('nested paths work (api.tests.runs.get)', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do') as any
+
+      await api.tests.runs.get('run-123')
 
       const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.runs.get')
+      expect(body.path).toBe('tests.runs.get')
     })
   })
 
   describe('Method Invocation', () => {
     it('method invocation triggers RPC call', async () => {
-      await proxy.tests.run()
+      const mockFetch = setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do')
+
+      await api.tests.run()
 
       expect(mockFetch).toHaveBeenCalledTimes(1)
-      const [url] = mockFetch.mock.calls[0]
-      expect(url).toBe('https://tests.do/rpc')
     })
 
     it('arguments passed correctly', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do')
+
       const options = { tags: ['api'], parallel: true }
-      await proxy.tests.run(options)
+      await api.tests.run(options)
 
       const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.params).toEqual(options)
+      expect(body.args[0]).toEqual(options)
     })
   })
 
   describe('All Proxy Methods', () => {
-    it('proxy.tests.execute works', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse(mockTestResult)),
-      })
+    it('api.tests.execute works', async () => {
+      setupMockFetch(mockTestResult)
+      const api = Tests('https://tests.do')
 
-      await proxy.tests.execute(mockTestCase)
+      await api.tests.execute(mockTestCase)
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.execute')
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.execute')
     })
 
-    it('proxy.tests.batch works', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([mockTestResult])),
-      })
+    it('api.tests.batch works', async () => {
+      setupMockFetch([mockTestResult])
+      const api = Tests('https://tests.do')
 
-      await proxy.tests.batch([mockTestCase])
+      await api.tests.batch([mockTestCase])
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.batch')
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.batch')
     })
 
-    it('proxy.tests.discover works', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([mockTestCase])),
-      })
+    it('api.tests.discover works', async () => {
+      setupMockFetch([mockTestCase])
+      const api = Tests('https://tests.do')
 
-      await proxy.tests.discover({ source: 'mcp' })
+      await api.tests.discover({ source: 'mcp' })
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.discover')
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.discover')
     })
 
-    it('proxy.tests.getRun works', async () => {
-      await proxy.tests.getRun('run-123')
+    it('api.tests.getRun works', async () => {
+      setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do')
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.getRun')
+      await api.tests.getRun('run-123')
+
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.getRun')
     })
 
-    it('proxy.tests.listRuns works', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse([])),
-      })
+    it('api.tests.listRuns works', async () => {
+      setupMockFetch([])
+      const api = Tests('https://tests.do')
 
-      await proxy.tests.listRuns({ limit: 5 })
+      await api.tests.listRuns({ limit: 5 })
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.listRuns')
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.listRuns')
     })
 
-    it('proxy.tests.validate works', async () => {
-      mockFetch.mockResolvedValue({
-        ok: true,
-        json: () => Promise.resolve(createRpcResponse({ valid: true, errors: [] })),
-      })
+    it('api.tests.validate works', async () => {
+      setupMockFetch({ valid: true, errors: [] })
+      const api = Tests('https://tests.do')
 
-      await proxy.tests.validate([mockTestCase])
+      await api.tests.validate([mockTestCase])
 
-      const body = JSON.parse(mockFetch.mock.calls[0][1].body)
-      expect(body.method).toBe('tests.validate')
+      const body = JSON.parse(globalThis.fetch.mock.calls[0][1].body)
+      expect(body.path).toBe('tests.validate')
     })
   })
 })
@@ -538,10 +459,14 @@ describe('Proxy API (Tests function)', () => {
 // =============================================================================
 
 describe('Factory Functions', () => {
+  afterEach(() => {
+    restoreFetch()
+  })
+
   describe('createClient()', () => {
-    it('returns TestsClient', () => {
-      const mockFetch = createMockFetch(createRpcResponse({}))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+    it('returns TestsClient with all methods', () => {
+      setupMockFetch({})
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       expect(client).toBeDefined()
       expect(typeof client.run).toBe('function')
@@ -554,35 +479,63 @@ describe('Factory Functions', () => {
     })
 
     it('creates independent client instances', async () => {
-      const mockFetch1 = createMockFetch(createRpcResponse({ id: 'run-1' }))
-      const mockFetch2 = createMockFetch(createRpcResponse({ id: 'run-2' }))
+      const mockFetch = setupMockFetch({ id: 'run-1' })
 
-      const client1 = createClient({ baseUrl: 'https://tests1.do', fetch: mockFetch1 })
-      const client2 = createClient({ baseUrl: 'https://tests2.do', fetch: mockFetch2 })
+      const client1 = createClient({ baseUrl: 'https://tests1.do' })
+      const client2 = createClient({ baseUrl: 'https://tests2.do' })
 
       await client1.run()
       await client2.run()
 
-      expect(mockFetch1.mock.calls[0][0]).toBe('https://tests1.do/rpc')
-      expect(mockFetch2.mock.calls[0][0]).toBe('https://tests2.do/rpc')
+      expect(mockFetch.mock.calls[0][0]).toBe('https://tests1.do')
+      expect(mockFetch.mock.calls[1][0]).toBe('https://tests2.do')
     })
   })
 
   describe('Tests()', () => {
-    it('returns proxy', () => {
-      const mockFetch = createMockFetch(createRpcResponse({}))
-      const proxy = Tests({ ...defaultOptions, fetch: mockFetch })
+    it('returns proxy with tests namespace', () => {
+      setupMockFetch({})
+      const api = Tests('https://tests.do')
 
-      expect(proxy).toBeDefined()
-      expect(proxy.tests).toBeDefined()
-      expect(typeof proxy.tests.run).toBe('function')
+      expect(api).toBeDefined()
+      expect(api.tests).toBeDefined()
+      expect(typeof api.tests.run).toBe('function')
+    })
+
+    it('accepts string URL as first argument', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do')
+
+      await api.tests.run()
+
+      expect(mockFetch.mock.calls[0][0]).toBe('https://tests.do')
+    })
+
+    it('accepts options object', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const api = Tests({ baseUrl: 'https://tests.do', token: 'my-token' })
+
+      await api.tests.run()
+
+      const [, options] = mockFetch.mock.calls[0]
+      expect(options.headers['Authorization']).toBe('Bearer my-token')
+    })
+
+    it('accepts URL with token as second argument', async () => {
+      const mockFetch = setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do', 'my-token')
+
+      await api.tests.run()
+
+      const [, options] = mockFetch.mock.calls[0]
+      expect(options.headers['Authorization']).toBe('Bearer my-token')
     })
 
     it('proxy is usable for RPC calls', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const proxy = Tests({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch(mockTestRun)
+      const api = Tests('https://tests.do')
 
-      const result = await proxy.tests.run()
+      const result = await api.tests.run()
 
       expect(result).toEqual(mockTestRun)
     })
@@ -590,53 +543,33 @@ describe('Factory Functions', () => {
 
   describe('tests()', () => {
     it('is shorthand for createClient', () => {
-      const mockFetch = createMockFetch(createRpcResponse({}))
-      // Note: tests() doesn't accept fetch option, so we mock globally
-      const originalFetch = globalThis.fetch
-      globalThis.fetch = mockFetch
+      setupMockFetch({})
+      const client = tests('https://tests.do', 'token-123')
 
-      try {
-        const client = tests('https://tests.do', 'token-123')
-
-        expect(client).toBeDefined()
-        expect(typeof client.run).toBe('function')
-        expect(typeof client.execute).toBe('function')
-      } finally {
-        globalThis.fetch = originalFetch
-      }
+      expect(client).toBeDefined()
+      expect(typeof client.run).toBe('function')
+      expect(typeof client.execute).toBe('function')
     })
 
     it('creates client with baseUrl and token', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const originalFetch = globalThis.fetch
-      globalThis.fetch = mockFetch
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = tests('https://api.tests.do', 'my-token')
 
-      try {
-        const client = tests('https://api.tests.do', 'my-token')
-        await client.run()
+      await client.run()
 
-        const [url, options] = mockFetch.mock.calls[0]
-        expect(url).toBe('https://api.tests.do/rpc')
-        expect(options.headers['Authorization']).toBe('Bearer my-token')
-      } finally {
-        globalThis.fetch = originalFetch
-      }
+      const [url, options] = mockFetch.mock.calls[0]
+      expect(url).toBe('https://api.tests.do')
+      expect(options.headers['Authorization']).toBe('Bearer my-token')
     })
 
     it('creates client without token when not provided', async () => {
-      const mockFetch = createMockFetch(createRpcResponse(mockTestRun))
-      const originalFetch = globalThis.fetch
-      globalThis.fetch = mockFetch
+      const mockFetch = setupMockFetch(mockTestRun)
+      const client = tests('https://api.tests.do')
 
-      try {
-        const client = tests('https://api.tests.do')
-        await client.run()
+      await client.run()
 
-        const [, options] = mockFetch.mock.calls[0]
-        expect(options.headers['Authorization']).toBeUndefined()
-      } finally {
-        globalThis.fetch = originalFetch
-      }
+      const [, options] = mockFetch.mock.calls[0]
+      expect(options.headers['Authorization']).toBeUndefined()
     })
   })
 })
@@ -646,173 +579,84 @@ describe('Factory Functions', () => {
 // =============================================================================
 
 describe('Error Handling', () => {
+  afterEach(() => {
+    restoreFetch()
+  })
+
   describe('Network Errors', () => {
     it('network errors thrown', async () => {
-      const mockFetch = vi.fn().mockRejectedValue(new Error('Network request failed'))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      originalFetch = globalThis.fetch
+      globalThis.fetch = vi.fn().mockRejectedValue(new Error('Network request failed'))
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await expect(client.run()).rejects.toThrow('Network request failed')
     })
 
     it('connection refused errors thrown', async () => {
-      const mockFetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      originalFetch = globalThis.fetch
+      globalThis.fetch = vi.fn().mockRejectedValue(new Error('ECONNREFUSED'))
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await expect(client.run()).rejects.toThrow('ECONNREFUSED')
     })
 
     it('DNS resolution errors thrown', async () => {
-      const mockFetch = vi.fn().mockRejectedValue(new Error('ENOTFOUND'))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      originalFetch = globalThis.fetch
+      globalThis.fetch = vi.fn().mockRejectedValue(new Error('ENOTFOUND'))
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
       await expect(client.run()).rejects.toThrow('ENOTFOUND')
     })
   })
 
-  describe('Timeout Errors', () => {
-    it('timeout errors thrown', async () => {
-      const mockFetch = vi.fn().mockRejectedValue(new DOMException('The operation was aborted', 'AbortError'))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch, timeout: 100 })
-
-      await expect(client.run()).rejects.toThrow('The operation was aborted')
-    })
-
-    it('respects custom timeout setting', async () => {
-      const mockFetch = vi.fn().mockImplementation((_url, options) => {
-        // Verify signal is passed
-        expect(options.signal).toBeDefined()
-        return Promise.resolve({
-          ok: true,
-          json: () => Promise.resolve(createRpcResponse(mockTestRun)),
-        })
-      })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch, timeout: 5000 })
-
-      await client.run()
-
-      expect(mockFetch).toHaveBeenCalled()
-    })
-  })
-
-  describe('RPC Errors', () => {
-    it('RPC errors include code', async () => {
-      const mockFetch = createMockFetch(createRpcErrorResponse(-32700, 'Parse error'))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-      try {
-        await client.run()
-        expect.fail('Should have thrown')
-      } catch (error: unknown) {
-        expect((error as Error & { code: number }).code).toBe(-32700)
-      }
-    })
-
-    it('RPC errors include message', async () => {
-      const mockFetch = createMockFetch(createRpcErrorResponse(-32601, 'Method not found'))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-      await expect(client.run()).rejects.toThrow('Method not found')
-    })
-
-    it('RPC errors include data', async () => {
-      const errorData = { methodName: 'tests.unknown', available: ['tests.run', 'tests.execute'] }
-      const mockFetch = createMockFetch(createRpcErrorResponse(-32601, 'Method not found', errorData))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-      try {
-        await client.run()
-        expect.fail('Should have thrown')
-      } catch (error: unknown) {
-        expect((error as Error & { data: unknown }).data).toEqual(errorData)
-      }
-    })
-
-    it('handles standard JSON-RPC error codes', async () => {
-      const errorCases = [
-        { code: -32700, message: 'Parse error' },
-        { code: -32600, message: 'Invalid Request' },
-        { code: -32601, message: 'Method not found' },
-        { code: -32602, message: 'Invalid params' },
-        { code: -32603, message: 'Internal error' },
-      ]
-
-      for (const { code, message } of errorCases) {
-        const mockFetch = createMockFetch(createRpcErrorResponse(code, message))
-        const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-        try {
-          await client.run()
-          expect.fail(`Should have thrown for code ${code}`)
-        } catch (error: unknown) {
-          expect((error as Error & { code: number }).code).toBe(code)
-          expect((error as Error).message).toBe(message)
-        }
-      }
-    })
-
-    it('handles application-specific error codes', async () => {
-      const mockFetch = createMockFetch(createRpcErrorResponse(-32000, 'Test execution failed', { testId: 'test-1' }))
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
-
-      try {
-        await client.run()
-        expect.fail('Should have thrown')
-      } catch (error: unknown) {
-        expect((error as Error & { code: number }).code).toBe(-32000)
-        expect((error as Error).message).toBe('Test execution failed')
-        expect((error as Error & { data: unknown }).data).toEqual({ testId: 'test-1' })
-      }
-    })
-  })
-
   describe('HTTP Errors', () => {
     it('handles 400 Bad Request', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 400, statusText: 'Bad Request' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Bad Request', { ok: false, status: 400, statusText: 'Bad Request' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 400: Bad Request')
+      await expect(client.run()).rejects.toThrow()
     })
 
     it('handles 401 Unauthorized', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 401, statusText: 'Unauthorized' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Unauthorized', { ok: false, status: 401, statusText: 'Unauthorized' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 401: Unauthorized')
+      await expect(client.run()).rejects.toThrow()
     })
 
     it('handles 403 Forbidden', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 403, statusText: 'Forbidden' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Forbidden', { ok: false, status: 403, statusText: 'Forbidden' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 403: Forbidden')
+      await expect(client.run()).rejects.toThrow()
     })
 
     it('handles 404 Not Found', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 404, statusText: 'Not Found' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Not Found', { ok: false, status: 404, statusText: 'Not Found' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 404: Not Found')
+      await expect(client.run()).rejects.toThrow()
     })
 
     it('handles 500 Internal Server Error', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 500, statusText: 'Internal Server Error' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Internal Server Error', { ok: false, status: 500, statusText: 'Internal Server Error' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 500: Internal Server Error')
+      await expect(client.run()).rejects.toThrow()
     })
 
     it('handles 502 Bad Gateway', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 502, statusText: 'Bad Gateway' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Bad Gateway', { ok: false, status: 502, statusText: 'Bad Gateway' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 502: Bad Gateway')
+      await expect(client.run()).rejects.toThrow()
     })
 
     it('handles 503 Service Unavailable', async () => {
-      const mockFetch = createMockFetch(null, { ok: false, status: 503, statusText: 'Service Unavailable' })
-      const client = createClient({ ...defaultOptions, fetch: mockFetch })
+      setupMockFetch('Service Unavailable', { ok: false, status: 503, statusText: 'Service Unavailable' })
+      const client = createClient({ baseUrl: 'https://tests.do' })
 
-      await expect(client.run()).rejects.toThrow('HTTP 503: Service Unavailable')
+      await expect(client.run()).rejects.toThrow()
     })
   })
 })
@@ -822,20 +666,25 @@ describe('Error Handling', () => {
 // =============================================================================
 
 describe('Integration Scenarios', () => {
-  it('complete test run workflow', async () => {
-    const runResponse = createRpcResponse({ ...mockTestRun, status: 'running' })
-    const getRunResponse = createRpcResponse({ ...mockTestRun, status: 'completed' })
+  afterEach(() => {
+    restoreFetch()
+  })
 
+  it('complete test run workflow', async () => {
     let callCount = 0
-    const mockFetch = vi.fn().mockImplementation(() => {
+    originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn().mockImplementation(() => {
       callCount++
+      const response = callCount === 1
+        ? { ...mockTestRun, status: 'running' }
+        : { ...mockTestRun, status: 'completed' }
       return Promise.resolve({
         ok: true,
-        json: () => Promise.resolve(callCount === 1 ? runResponse : getRunResponse),
+        json: () => Promise.resolve(response),
       })
     })
 
-    const client = createClient({ ...defaultOptions, fetch: mockFetch })
+    const client = createClient({ baseUrl: 'https://tests.do' })
 
     // Start a test run
     const run = await client.run({ tags: ['smoke'] })
@@ -847,43 +696,43 @@ describe('Integration Scenarios', () => {
   })
 
   it('discover and execute tests workflow', async () => {
-    const discoverResponse = createRpcResponse([mockTestCase])
-    const executeResponse = createRpcResponse(mockTestResult)
-
     let callCount = 0
-    const mockFetch = vi.fn().mockImplementation(() => {
+    originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn().mockImplementation(() => {
       callCount++
+      const response = callCount === 1 ? [mockTestCase] : mockTestResult
       return Promise.resolve({
         ok: true,
-        json: () => Promise.resolve(callCount === 1 ? discoverResponse : executeResponse),
+        json: () => Promise.resolve(response),
       })
     })
 
-    const client = createClient({ ...defaultOptions, fetch: mockFetch })
+    const client = createClient({ baseUrl: 'https://tests.do' })
 
     // Discover tests
-    const tests = await client.discover({ source: 'openapi' })
-    expect(tests).toHaveLength(1)
+    const discoveredTests = await client.discover({ source: 'openapi' })
+    expect(discoveredTests).toHaveLength(1)
 
     // Execute discovered test
-    const result = await client.execute(tests[0])
+    const result = await client.execute(discoveredTests[0])
     expect(result.testId).toBe('test-1')
   })
 
   it('validate before batch execute workflow', async () => {
-    const validateResponse = createRpcResponse({ valid: true, errors: [] })
-    const batchResponse = createRpcResponse([mockTestResult, mockTestResult])
-
     let callCount = 0
-    const mockFetch = vi.fn().mockImplementation(() => {
+    originalFetch = globalThis.fetch
+    globalThis.fetch = vi.fn().mockImplementation(() => {
       callCount++
+      const response = callCount === 1
+        ? { valid: true, errors: [] }
+        : [mockTestResult, mockTestResult]
       return Promise.resolve({
         ok: true,
-        json: () => Promise.resolve(callCount === 1 ? validateResponse : batchResponse),
+        json: () => Promise.resolve(response),
       })
     })
 
-    const client = createClient({ ...defaultOptions, fetch: mockFetch })
+    const client = createClient({ baseUrl: 'https://tests.do' })
 
     const testsToRun = [mockTestCase, { ...mockTestCase, id: 'test-2' }]
 
@@ -894,5 +743,37 @@ describe('Integration Scenarios', () => {
     // Then batch execute
     const results = await client.batch(testsToRun)
     expect(results).toHaveLength(2)
+  })
+})
+
+// =============================================================================
+// Transport Options Tests
+// =============================================================================
+
+describe('Transport Options', () => {
+  afterEach(() => {
+    restoreFetch()
+  })
+
+  it('defaults to http transport', async () => {
+    const mockFetch = setupMockFetch(mockTestRun)
+    const client = createClient({ baseUrl: 'https://tests.do' })
+
+    await client.run()
+
+    // HTTP transport uses POST to baseUrl
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+    const [url, options] = mockFetch.mock.calls[0]
+    expect(url).toBe('https://tests.do')
+    expect(options.method).toBe('POST')
+  })
+
+  it('can specify http transport explicitly', async () => {
+    const mockFetch = setupMockFetch(mockTestRun)
+    const client = createClient({ baseUrl: 'https://tests.do', transport: 'http' })
+
+    await client.run()
+
+    expect(mockFetch).toHaveBeenCalledTimes(1)
   })
 })

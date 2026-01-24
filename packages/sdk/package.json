@@ -18,7 +18,8 @@
     "clean": "rm -rf dist"
   },
   "dependencies": {
-    "@dotdo/tests-core": "workspace:*"
+    "@dotdo/tests-core": "workspace:*",
+    "rpc.do": "^0.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
