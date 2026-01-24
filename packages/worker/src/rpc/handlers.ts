@@ -123,7 +123,8 @@ async function handleTestsExecute(
 ): Promise<unknown> {
   const test = requireParam<TestCase>(params as Record<string, unknown>, 'test')
 
-  const sandbox = createSandbox()
+  // Sandbox is optional - only needed for code tests
+  const sandbox = context.env.AI_EVALUATE ? createSandbox(context.env.AI_EVALUATE) : undefined
   const runner = createTestRunner({
     baseUrl: context.origin,
     sandbox,
