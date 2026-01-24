@@ -468,6 +468,17 @@ describe('RPC Endpoint (/rpc)', () => {
     })
 
     it('dispatches tests.listRuns correctly', async () => {
+      // Add RUN_INDEX binding to mockEnv
+      const envWithIndex = {
+        ...mockEnv,
+        RUN_INDEX: createMockDurableObjectNamespace(),
+      }
+      const mockIndexStub = createMockDurableObjectStub()
+      mockIndexStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({ runs: [], total: 0 }))
+      )
+      envWithIndex.RUN_INDEX.get.mockReturnValue(mockIndexStub)
+
       const request = new Request('https://tests.do/rpc', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -480,12 +491,14 @@ describe('RPC Endpoint (/rpc)', () => {
       })
 
       const { default: worker } = await import('../src/index')
-      const response = await worker.fetch(request, mockEnv as any)
+      const response = await worker.fetch(request, envWithIndex as any)
 
       expect(response.status).toBe(200)
-      const json = (await response.json()) as RpcResponse
+      const json = (await response.json()) as RpcResponse<{ runs: unknown[]; total: number }>
       expect(json.result).toBeDefined()
-      expect(Array.isArray(json.result)).toBe(true)
+      expect(json.result).toHaveProperty('runs')
+      expect(json.result).toHaveProperty('total')
+      expect(Array.isArray(json.result?.runs)).toBe(true)
     })
   })
 })
