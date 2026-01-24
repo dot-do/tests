@@ -70,6 +70,7 @@ export interface TestCase {
  * @example
  * ```typescript
  * const test: McpTestCase = {
+ *   type: 'mcp',
  *   name: 'add numbers',
  *   input: { a: 1, b: 2 },
  *   expect: {
@@ -80,6 +81,8 @@ export interface TestCase {
  * ```
  */
 export interface McpTestCase extends TestCase {
+  /** Discriminant type field for MCP tests. */
+  type: 'mcp'
   /** Input arguments for the MCP tool call. */
   input: unknown
   /** Expected result with status and optional output/error. */
@@ -94,6 +97,7 @@ export interface McpTestCase extends TestCase {
  * @example
  * ```typescript
  * const test: RestTestCase = {
+ *   type: 'rest',
  *   name: 'get user',
  *   request: {
  *     method: 'GET',
@@ -107,6 +111,8 @@ export interface McpTestCase extends TestCase {
  * ```
  */
 export interface RestTestCase extends TestCase {
+  /** Discriminant type field for REST tests. */
+  type: 'rest'
   /** HTTP request configuration including method, path, body, headers. */
   request: RestRequest
   /** Expected response with status, headers, and body. */
@@ -122,6 +128,7 @@ export interface RestTestCase extends TestCase {
  * @example
  * ```typescript
  * const test: CodeTestCase = {
+ *   type: 'code',
  *   name: 'module exports work',
  *   module: 'export const add = (a, b) => a + b',
  *   tests: `
@@ -136,6 +143,8 @@ export interface RestTestCase extends TestCase {
  * ```
  */
 export interface CodeTestCase extends TestCase {
+  /** Discriminant type field for Code tests. */
+  type: 'code'
   /** Code to execute in sandbox (return value captured). */
   code: string
   /** Module code (exports available to tests). */
@@ -905,4 +914,74 @@ export function isOptionalMatcher(v: unknown): v is OptionalMatcher {
 export function isMatcher(v: unknown): v is Matcher {
   return isTypeMatcher(v) || isPatternMatcher(v) || isFormatMatcher(v) ||
     isRangeMatcher(v) || isLengthMatcher(v) || isEnumMatcher(v) || isOptionalMatcher(v)
+}
+
+// =============================================================================
+// Test Case Type Guards
+// =============================================================================
+
+/**
+ * Type guard to check if a test case is an MCP test.
+ *
+ * Uses discriminant type field first, then falls back to legacy property detection.
+ * Precedence order for legacy detection: MCP -> REST -> Code
+ *
+ * @example
+ * ```typescript
+ * if (isMcpTest(test)) {
+ *   console.log(test.input)  // TypeScript knows test is McpTestCase
+ * }
+ * ```
+ */
+export function isMcpTest(test: TestCase): test is McpTestCase {
+  // Check discriminant type field first
+  if ('type' in test && test.type === 'mcp') {
+    return true
+  }
+  // Legacy detection: has 'input' and 'expect.status'
+  return 'input' in test && 'expect' in test && 'status' in (test as McpTestCase).expect
+}
+
+/**
+ * Type guard to check if a test case is a REST test.
+ *
+ * Uses discriminant type field first, then falls back to legacy property detection.
+ * Precedence order for legacy detection: MCP -> REST -> Code
+ *
+ * @example
+ * ```typescript
+ * if (isRestTest(test)) {
+ *   console.log(test.request)  // TypeScript knows test is RestTestCase
+ * }
+ * ```
+ */
+export function isRestTest(test: TestCase): test is RestTestCase {
+  // Check discriminant type field first
+  if ('type' in test && test.type === 'rest') {
+    return true
+  }
+  // Legacy detection: has 'request' property
+  return 'request' in test
+}
+
+/**
+ * Type guard to check if a test case is a Code test.
+ *
+ * Uses discriminant type field first, then falls back to legacy property detection.
+ * Precedence order for legacy detection: MCP -> REST -> Code
+ *
+ * @example
+ * ```typescript
+ * if (isCodeTest(test)) {
+ *   console.log(test.code)  // TypeScript knows test is CodeTestCase
+ * }
+ * ```
+ */
+export function isCodeTest(test: TestCase): test is CodeTestCase {
+  // Check discriminant type field first
+  if ('type' in test && test.type === 'code') {
+    return true
+  }
+  // Legacy detection: has 'code' or 'module' property
+  return 'code' in test || 'module' in test
 }

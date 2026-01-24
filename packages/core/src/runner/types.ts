@@ -3,7 +3,7 @@
  * @description Type definitions for the Test Runner module.
  */
 
-import type { TestCase, TestResult, TestRun, RunnerConfig } from '../types'
+import type { TestCase, RunnerConfig } from '../types'
 import type { Sandbox } from '../sandbox'
 
 // =============================================================================
@@ -106,6 +106,62 @@ export interface FilterOptions {
   excludeTags?: string[]
   /** Include only tests with these IDs */
   ids?: string[]
+}
+
+// =============================================================================
+// Error Collection Types
+// =============================================================================
+
+/**
+ * Discovery endpoint types.
+ */
+export type DiscoveryEndpoint = 'qa' | 'mcp' | 'rpc-schema' | 'openapi'
+
+/**
+ * Error type classification for discovery failures.
+ */
+export type DiscoveryErrorType =
+  | 'network'      // Connection refused, DNS failures, timeouts
+  | 'http'         // HTTP 4xx/5xx errors
+  | 'parse'        // JSON parse errors, invalid response structure
+  | 'auth'         // 401/403 authentication failures
+
+/**
+ * Represents an error that occurred during test discovery.
+ */
+export interface DiscoveryError {
+  /** Which endpoint the error occurred on */
+  endpoint: DiscoveryEndpoint
+  /** Classification of the error */
+  type: DiscoveryErrorType
+  /** Human-readable error message */
+  message: string
+  /** HTTP status code if applicable */
+  status?: number
+  /** Original error for debugging */
+  cause?: Error
+}
+
+/**
+ * Result of test discovery including both tests and errors.
+ * Allows distinguishing between "no tests found" and "discovery failed".
+ */
+export interface DiscoveryResult {
+  /** Successfully discovered tests */
+  tests: TestCase[]
+  /** Errors that occurred during discovery */
+  errors: DiscoveryError[]
+}
+
+/**
+ * Internal result from a single endpoint discovery.
+ * @internal
+ */
+export interface EndpointDiscoveryResult {
+  /** Tests discovered from this endpoint */
+  tests: TestCase[]
+  /** Error if discovery failed for this endpoint */
+  error?: DiscoveryError
 }
 
 // =============================================================================

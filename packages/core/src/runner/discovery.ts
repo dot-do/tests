@@ -16,7 +16,93 @@ import type {
   McpToolsResponse,
   RpcSchemaResponse,
   OpenApiSpec,
+  DiscoveryResult,
+  DiscoveryError,
+  DiscoveryErrorType,
+  DiscoveryEndpoint,
+  EndpointDiscoveryResult,
 } from './types'
+
+// =============================================================================
+// Error Helpers
+// =============================================================================
+
+/**
+ * Determines the error type from an error or HTTP response.
+ * @internal
+ */
+function classifyError(error: Error, status?: number): DiscoveryErrorType {
+  // Check for auth errors first (401/403)
+  if (status === 401 || status === 403) {
+    return 'auth'
+  }
+
+  // Check for HTTP errors (4xx/5xx)
+  if (status && status >= 400) {
+    return 'http'
+  }
+
+  // Check for network errors (AbortError, TimeoutError, connection errors)
+  if (
+    error.name === 'AbortError' ||
+    error.name === 'TimeoutError' ||
+    error.message.includes('ECONNREFUSED') ||
+    error.message.includes('ENOTFOUND') ||
+    error.message.includes('DNS') ||
+    error.message.includes('Network') ||
+    error.message.includes('network') ||
+    error.message.includes('timeout') ||
+    error.message.includes('Timeout') ||
+    error.message.includes('Connection')
+  ) {
+    return 'network'
+  }
+
+  // Check for JSON parse errors
+  if (error instanceof SyntaxError || error.message.includes('JSON')) {
+    return 'parse'
+  }
+
+  // Default to network for unknown errors
+  return 'network'
+}
+
+/**
+ * Creates a DiscoveryError from an Error and optional HTTP status.
+ * @internal
+ */
+function createDiscoveryError(
+  endpoint: DiscoveryEndpoint,
+  error: Error,
+  status?: number
+): DiscoveryError {
+  const type = classifyError(error, status)
+  return {
+    endpoint,
+    type,
+    message: error.message,
+    status,
+    cause: error,
+  }
+}
+
+/**
+ * Creates a DiscoveryError for HTTP errors.
+ * @internal
+ */
+function createHttpError(
+  endpoint: DiscoveryEndpoint,
+  status: number,
+  statusText?: string
+): DiscoveryError {
+  const type = status === 401 || status === 403 ? 'auth' : 'http'
+  return {
+    endpoint,
+    type,
+    message: statusText || `HTTP ${status}`,
+    status,
+  }
+}
 
 // =============================================================================
 // Discovery Endpoints
@@ -27,10 +113,10 @@ import type {
  * Sends a JSON-RPC request to POST /qa with method tests/list.
  *
  * @param config - Discovery configuration
- * @returns Promise resolving to discovered tests
+ * @returns Promise resolving to discovery result with tests and optional error
  * @internal
  */
-async function discoverFromQa(config: DiscoveryConfig): Promise<TestCase[]> {
+async function discoverFromQa(config: DiscoveryConfig): Promise<EndpointDiscoveryResult> {
   try {
     const response = await config.fetch(`${config.baseUrl}/qa`, {
       method: 'POST',
@@ -43,12 +129,34 @@ async function discoverFromQa(config: DiscoveryConfig): Promise<TestCase[]> {
       signal: AbortSignal.timeout(config.timeout),
     })
 
-    if (!response?.ok) return []
+    if (!response?.ok) {
+      return {
+        tests: [],
+        error: createHttpError('qa', response?.status || 0, response?.statusText),
+      }
+    }
 
     const result = await response.json() as QaResponse
-    return result.result?.tests ?? []
-  } catch {
-    return []
+
+    // Check for JSON-RPC error response
+    if ((result as { error?: { code: number; message: string } }).error) {
+      const rpcError = (result as { error: { code: number; message: string } }).error
+      return {
+        tests: [],
+        error: {
+          endpoint: 'qa',
+          type: 'parse',
+          message: rpcError.message || `JSON-RPC error ${rpcError.code}`,
+        },
+      }
+    }
+
+    return { tests: result.result?.tests ?? [] }
+  } catch (err) {
+    return {
+      tests: [],
+      error: createDiscoveryError('qa', err as Error),
+    }
   }
 }
 
@@ -57,10 +165,10 @@ async function discoverFromQa(config: DiscoveryConfig): Promise<TestCase[]> {
  * Extracts tests embedded in tool definitions via tools/list.
  *
  * @param config - Discovery configuration
- * @returns Promise resolving to discovered tests
+ * @returns Promise resolving to discovery result with tests and optional error
  * @internal
  */
-async function discoverFromMcp(config: DiscoveryConfig): Promise<TestCase[]> {
+async function discoverFromMcp(config: DiscoveryConfig): Promise<EndpointDiscoveryResult> {
   try {
     const response = await config.fetch(`${config.baseUrl}/mcp`, {
       method: 'POST',
@@ -73,7 +181,12 @@ async function discoverFromMcp(config: DiscoveryConfig): Promise<TestCase[]> {
       signal: AbortSignal.timeout(config.timeout),
     })
 
-    if (!response?.ok) return []
+    if (!response?.ok) {
+      return {
+        tests: [],
+        error: createHttpError('mcp', response?.status || 0, response?.statusText),
+      }
+    }
 
     const result = await response.json() as McpToolsResponse
     const tests: TestCase[] = []
@@ -91,9 +204,12 @@ async function discoverFromMcp(config: DiscoveryConfig): Promise<TestCase[]> {
       }
     }
 
-    return tests
-  } catch {
-    return []
+    return { tests }
+  } catch (err) {
+    return {
+      tests: [],
+      error: createDiscoveryError('mcp', err as Error),
+    }
   }
 }
 
@@ -102,10 +218,10 @@ async function discoverFromMcp(config: DiscoveryConfig): Promise<TestCase[]> {
  * Parses method definitions with embedded tests from GET /__schema.
  *
  * @param config - Discovery configuration
- * @returns Promise resolving to discovered tests
+ * @returns Promise resolving to discovery result with tests and optional error
  * @internal
  */
-async function discoverFromRpcSchema(config: DiscoveryConfig): Promise<TestCase[]> {
+async function discoverFromRpcSchema(config: DiscoveryConfig): Promise<EndpointDiscoveryResult> {
   try {
     const response = await config.fetch(`${config.baseUrl}/__schema`, {
       method: 'GET',
@@ -113,7 +229,12 @@ async function discoverFromRpcSchema(config: DiscoveryConfig): Promise<TestCase[
       signal: AbortSignal.timeout(config.timeout),
     })
 
-    if (!response?.ok) return []
+    if (!response?.ok) {
+      return {
+        tests: [],
+        error: createHttpError('rpc-schema', response?.status || 0, response?.statusText),
+      }
+    }
 
     const schema = await response.json() as RpcSchemaResponse
     const tests: TestCase[] = []
@@ -131,9 +252,12 @@ async function discoverFromRpcSchema(config: DiscoveryConfig): Promise<TestCase[
       }
     }
 
-    return tests
-  } catch {
-    return []
+    return { tests }
+  } catch (err) {
+    return {
+      tests: [],
+      error: createDiscoveryError('rpc-schema', err as Error),
+    }
   }
 }
 
@@ -214,13 +338,13 @@ async function discoverFromOpenApi(config: DiscoveryConfig): Promise<TestCase[]>
  */
 export async function discoverTests(config: DiscoveryConfig): Promise<TestCase[]> {
   // Run all discovery methods in parallel for better performance
-  const [qaTests, mcpTests, schemaTests, openapiTests] = await Promise.all([
+  const [qaResult, mcpResult, schemaResult, openapiResult] = await Promise.all([
     discoverFromQa(config),
     discoverFromMcp(config),
     discoverFromRpcSchema(config),
     discoverFromOpenApi(config),
   ])
 
-  // Combine all discovered tests
-  return [...qaTests, ...mcpTests, ...schemaTests, ...openapiTests]
+  // Combine all discovered tests (extract tests array from each EndpointDiscoveryResult)
+  return [...qaResult.tests, ...mcpResult.tests, ...schemaResult.tests, ...openapiResult.tests]
 }

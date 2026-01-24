@@ -28,13 +28,24 @@ export interface ReporterOptions {
 }
 
 /**
+ * Sanitizes a duration value, ensuring it's a valid non-negative finite number.
+ * Returns 0 for invalid values (NaN, Infinity, negative, undefined).
+ */
+function sanitizeDuration(duration: number | undefined): number {
+  if (duration === undefined || duration === null) return 0
+  if (!Number.isFinite(duration)) return 0
+  if (duration < 0) return 0
+  return duration
+}
+
+/**
  * Converts a vitest task result to tests.do format.
  * Shared by all reporter implementations.
  */
 export function convertTaskResult(
   id: string,
   result: { state?: string; duration?: number; errors?: unknown[] },
-  meta?: Record<string, unknown>
+  meta?: Record<string, unknown> | null
 ): TestResult | null {
   const state = result.state
   if (!state || state === 'run') return null
@@ -46,11 +57,17 @@ export function convertTaskResult(
     'failed'
 
   const assertions: AssertionResult[] = []
-  const testName = (meta?.name as string) || id
+
+  // Safely extract test name from meta, ensuring it's a non-empty string
+  const metaName = meta?.name
+  const testName = (typeof metaName === 'string' && metaName) ? metaName : id
 
   // Extract error information for failures
   if (result.errors && result.errors.length > 0) {
     for (const error of result.errors) {
+      // Skip null/undefined errors in the array
+      if (error === null || error === undefined) continue
+
       const err = error as { message?: string; expected?: unknown; actual?: unknown }
       assertions.push({
         path: '$',
@@ -60,7 +77,10 @@ export function convertTaskResult(
         message: err.message || 'Test failed',
       })
     }
-  } else if (status === 'passed') {
+  }
+
+  // Add a default passed assertion for passed tests without explicit assertions
+  if (status === 'passed' && assertions.length === 0) {
     assertions.push({
       path: '$',
       expected: true,
@@ -69,14 +89,18 @@ export function convertTaskResult(
     })
   }
 
-  // Extract error details
+  // Extract error details from the first non-null/undefined error
   let errorObj: TestResult['error'] = undefined
-  if (status === 'failed' && result.errors?.[0]) {
-    const firstError = result.errors[0] as { message?: string; stack?: string; code?: string }
-    errorObj = {
-      message: firstError.message || String(firstError),
-      stack: firstError.stack,
-      code: firstError.code,
+  if (status === 'failed' && result.errors && result.errors.length > 0) {
+    // Find the first valid error in the array
+    const firstError = result.errors.find(e => e !== null && e !== undefined)
+    if (firstError) {
+      const errObj = firstError as { message?: string; stack?: string; code?: string }
+      errorObj = {
+        message: errObj.message || String(firstError),
+        stack: errObj.stack,
+        code: errObj.code,
+      }
     }
   }
 
@@ -84,7 +108,7 @@ export function convertTaskResult(
     id,
     name: testName,
     status,
-    duration: result.duration || 0,
+    duration: sanitizeDuration(result.duration),
     assertions,
     error: errorObj,
   }

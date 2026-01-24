@@ -9,15 +9,18 @@
  * - Support for skip and only flags
  */
 
-import type {
-  TestCase,
-  McpTestCase,
-  RestTestCase,
-  CodeTestCase,
-  TestResult,
-  TestRun,
-  TestSummary,
-  AssertionResult,
+import {
+  isMcpTest,
+  isRestTest,
+  isCodeTest,
+  type TestCase,
+  type McpTestCase,
+  type RestTestCase,
+  type CodeTestCase,
+  type TestResult,
+  type TestRun,
+  type TestSummary,
+  type AssertionResult,
 } from '../types'
 import type { ExecutionContext } from './types'
 import { matchObject, matchJsonPath } from '../matchers'
@@ -259,31 +262,6 @@ async function executeTestOnce(
         'REST test (with request object), or Code test (with code or module property).',
     },
   }
-}
-
-// =============================================================================
-// Type Detection
-// =============================================================================
-
-/**
- * Checks if a test is an MCP test.
- */
-function isMcpTest(test: TestCase): test is McpTestCase {
-  return 'input' in test && 'expect' in test && 'status' in (test as McpTestCase).expect
-}
-
-/**
- * Checks if a test is a REST test.
- */
-function isRestTest(test: TestCase): test is RestTestCase {
-  return 'request' in test
-}
-
-/**
- * Checks if a test is a Code test.
- */
-function isCodeTest(test: TestCase): test is CodeTestCase {
-  return 'code' in test || 'module' in test
 }
 
 // =============================================================================
