@@ -1759,6 +1759,212 @@ describe('Execution Control', () => {
 })
 
 // =============================================================================
+// Parallel Execution Error Handling
+// =============================================================================
+
+describe('Parallel Execution Error Handling', () => {
+  let mockFetch: ReturnType<typeof createMockFetch>
+  let mockSandbox: Sandbox
+  let runner: TestRunner
+
+  beforeEach(() => {
+    mockFetch = createMockFetch()
+    mockSandbox = createMockSandbox()
+  })
+
+  describe('collects errors from failing tests', () => {
+    it('should capture error results when fetch throws in parallel execution', async () => {
+      const tests: RestTestCase[] = [
+        { id: 'test.1', name: 'Pass', request: { method: 'GET', path: '/pass' }, expect: { status: 200 } },
+        { id: 'test.2', name: 'Throws', request: { method: 'GET', path: '/throws' }, expect: { status: 200 } },
+        { id: 'test.3', name: 'Pass 2', request: { method: 'GET', path: '/pass2' }, expect: { status: 200 } },
+      ]
+
+      setupDiscoveryMocks(mockFetch, tests)
+
+      // Make the second test throw an unhandled error
+      mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+        const urlStr = url.toString()
+        if (urlStr.includes('/throws')) {
+          throw new Error('Unexpected network failure')
+        }
+        return createRestResponse(200, {})
+      })
+
+      runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        sandbox: mockSandbox,
+        parallel: true,
+        concurrency: 3,
+        retries: 0, // No retries to make test simpler
+      })
+
+      const run = await runner.run()
+
+      // All 3 tests should have results
+      expect(run.results).toHaveLength(3)
+      // 2 should pass
+      expect(run.summary.passed).toBe(2)
+      // 1 should be error (not silently lost)
+      expect(run.summary.failed).toBe(1)
+      // The throwing test should have error status
+      const errorResult = run.results.find((r) => r.id === 'test.2')
+      expect(errorResult).toBeDefined()
+      expect(errorResult!.status).toBe('error')
+      expect(errorResult!.error?.message).toContain('Unexpected network failure')
+    })
+  })
+
+  describe('unhandled rejection in one test does not break others', () => {
+    it('should continue executing other tests when one rejects', async () => {
+      const tests: RestTestCase[] = Array.from({ length: 5 }, (_, i) => ({
+        id: `test.${i}`,
+        name: `Test ${i}`,
+        request: { method: 'GET' as const, path: `/test/${i}` },
+        expect: { status: 200 },
+      }))
+
+      const executedTests: number[] = []
+
+      setupDiscoveryMocks(mockFetch, tests)
+
+      // Make test 1 and 3 throw
+      mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+        const urlStr = url.toString()
+        const match = urlStr.match(/\/test\/(\d)$/)
+        if (match) {
+          const testNum = parseInt(match[1])
+          executedTests.push(testNum)
+          if (testNum === 1 || testNum === 3) {
+            throw new Error(`Test ${testNum} failed`)
+          }
+        }
+        return createRestResponse(200, {})
+      })
+
+      runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        sandbox: mockSandbox,
+        parallel: true,
+        concurrency: 2,
+        retries: 0,
+      })
+
+      const run = await runner.run()
+
+      // All 5 tests should be executed
+      expect(executedTests).toContain(0)
+      expect(executedTests).toContain(1)
+      expect(executedTests).toContain(2)
+      expect(executedTests).toContain(3)
+      expect(executedTests).toContain(4)
+
+      // All 5 tests should have results
+      expect(run.results).toHaveLength(5)
+      expect(run.summary.passed).toBe(3)
+      expect(run.summary.failed).toBe(2)
+    })
+  })
+
+  describe('all results collected even with mixed success/failure', () => {
+    it('should collect results from all tests regardless of success or failure', async () => {
+      const tests: RestTestCase[] = [
+        { id: 'pass-1', name: 'Pass 1', request: { method: 'GET', path: '/pass/1' }, expect: { status: 200 } },
+        { id: 'fail-1', name: 'Fail 1', request: { method: 'GET', path: '/fail/1' }, expect: { status: 200 } },
+        { id: 'throw-1', name: 'Throw 1', request: { method: 'GET', path: '/throw/1' }, expect: { status: 200 } },
+        { id: 'pass-2', name: 'Pass 2', request: { method: 'GET', path: '/pass/2' }, expect: { status: 200 } },
+        { id: 'fail-2', name: 'Fail 2', request: { method: 'GET', path: '/fail/2' }, expect: { status: 200 } },
+        { id: 'throw-2', name: 'Throw 2', request: { method: 'GET', path: '/throw/2' }, expect: { status: 200 } },
+      ]
+
+      setupDiscoveryMocks(mockFetch, tests)
+
+      mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+        const urlStr = url.toString()
+        if (urlStr.includes('/throw/')) {
+          throw new Error('Network error')
+        }
+        if (urlStr.includes('/fail/')) {
+          return createRestResponse(500, { error: 'Server error' })
+        }
+        return createRestResponse(200, {})
+      })
+
+      runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        sandbox: mockSandbox,
+        parallel: true,
+        concurrency: 3,
+        retries: 0,
+      })
+
+      const run = await runner.run()
+
+      // All 6 tests should have results
+      expect(run.results).toHaveLength(6)
+      expect(run.summary.total).toBe(6)
+
+      // Verify each test ID is in results
+      const resultIds = run.results.map((r) => r.id)
+      expect(resultIds).toContain('pass-1')
+      expect(resultIds).toContain('pass-2')
+      expect(resultIds).toContain('fail-1')
+      expect(resultIds).toContain('fail-2')
+      expect(resultIds).toContain('throw-1')
+      expect(resultIds).toContain('throw-2')
+
+      // Verify correct counts
+      expect(run.summary.passed).toBe(2)
+      expect(run.summary.failed).toBe(4) // 2 assertion failures + 2 errors
+    })
+
+    it('should handle case where all tests throw errors in parallel', async () => {
+      const tests: RestTestCase[] = Array.from({ length: 4 }, (_, i) => ({
+        id: `error-${i}`,
+        name: `Error Test ${i}`,
+        request: { method: 'GET' as const, path: `/error/${i}` },
+        expect: { status: 200 },
+      }))
+
+      setupDiscoveryMocks(mockFetch, tests)
+
+      mockFetch.mockImplementation(async (url: RequestInfo | URL) => {
+        if (url.toString().includes('/error/')) {
+          throw new Error('All requests fail')
+        }
+        return createRestResponse(200, {})
+      })
+
+      runner = createTestRunner({
+        baseUrl: 'https://api.example.com',
+        fetch: mockFetch,
+        sandbox: mockSandbox,
+        parallel: true,
+        concurrency: 4,
+        retries: 0,
+      })
+
+      const run = await runner.run()
+
+      // All 4 tests should have error results
+      expect(run.results).toHaveLength(4)
+      expect(run.summary.failed).toBe(4)
+      expect(run.summary.passed).toBe(0)
+      expect(run.status).toBe('failed')
+
+      // Each result should have error status
+      for (const result of run.results) {
+        expect(result.status).toBe('error')
+        expect(result.error).toBeDefined()
+      }
+    })
+  })
+})
+
+// =============================================================================
 // Result Aggregation
 // =============================================================================
 

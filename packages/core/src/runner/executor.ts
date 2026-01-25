@@ -117,6 +117,21 @@ async function executeParallel(
         .then(result => {
           results.push(result)
         })
+        .catch(error => {
+          // Handle unexpected errors from executeTest
+          // This ensures one failing test doesn't break the entire parallel run
+          results.push({
+            id: getTestId(test),
+            name: test.name,
+            status: 'error',
+            duration: 0,
+            assertions: [],
+            error: {
+              message: error instanceof Error ? error.message : String(error),
+              stack: error instanceof Error ? error.stack : undefined,
+            },
+          })
+        })
         .finally(() => {
           const index = running.indexOf(promise)
           if (index > -1) running.splice(index, 1)
