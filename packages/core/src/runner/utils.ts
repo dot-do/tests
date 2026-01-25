@@ -3,7 +3,15 @@
  * @description Utility functions for the Test Runner module.
  */
 
-import type { TestCase, TestResult, TestAttestation } from '../types'
+import {
+  type TestCase,
+  type TestResult,
+  type TestAttestation,
+  type RunId,
+  type TestId,
+  createRunId as createRunIdBranded,
+  createTestId as createTestIdBranded,
+} from '../types'
 
 // =============================================================================
 // Run ID Generation
@@ -13,18 +21,16 @@ import type { TestCase, TestResult, TestAttestation } from '../types'
  * Generates a unique run ID for a test execution.
  * Format: run_{timestamp}_{random} where timestamp is base36 encoded.
  *
- * @returns Unique run ID string
+ * @returns Unique RunId (branded type for type safety)
  *
  * @example
  * ```ts
  * const runId = generateRunId()
- * // => "run_lk7z9xy_a3b2c1"
+ * // => "run_lk7z9xy_a3b2c1" as RunId
  * ```
  */
-export function generateRunId(): string {
-  const timestamp = Date.now().toString(36)
-  const random = Math.random().toString(36).substring(2, 8)
-  return `run_${timestamp}_${random}`
+export function generateRunId(): RunId {
+  return createRunIdBranded()
 }
 
 // =============================================================================
@@ -96,10 +102,10 @@ export function simpleHash(str: string): string {
  * Falls back to test name if no ID is explicitly set.
  *
  * @param test - Test case to get ID for
- * @returns Test ID or name
+ * @returns TestId (branded type for type safety)
  */
-export function getTestId(test: TestCase): string {
-  return test.id || test.name
+export function getTestId(test: TestCase): TestId {
+  return createTestIdBranded(test.id || test.name)
 }
 
 // =============================================================================

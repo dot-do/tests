@@ -27,6 +27,140 @@
  */
 
 // =============================================================================
+// Branded Types for Type-Safe IDs
+// =============================================================================
+
+/**
+ * Branded type for test run IDs.
+ *
+ * RunId is a string type with compile-time branding to prevent accidentally
+ * passing a plain string or TestId where a RunId is expected.
+ *
+ * @example
+ * ```typescript
+ * const runId: RunId = createRunId()
+ * // const runId: RunId = "run_123" // Error: Type 'string' is not assignable to type 'RunId'
+ * ```
+ */
+export type RunId = string & { readonly __brand: 'RunId' }
+
+/**
+ * Branded type for test IDs.
+ *
+ * TestId is a string type with compile-time branding to prevent accidentally
+ * passing a plain string or RunId where a TestId is expected.
+ *
+ * @example
+ * ```typescript
+ * const testId: TestId = createTestId('my-test')
+ * // const testId: TestId = "test-1" // Error: Type 'string' is not assignable to type 'TestId'
+ * ```
+ */
+export type TestId = string & { readonly __brand: 'TestId' }
+
+/**
+ * Creates a unique RunId for a test execution.
+ * Format: run_{timestamp}_{random} where timestamp is base36 encoded.
+ *
+ * @returns A unique RunId
+ *
+ * @example
+ * ```typescript
+ * const runId = createRunId()
+ * // => "run_lk7z9xy_a3b2c1" as RunId
+ * ```
+ */
+export function createRunId(): RunId {
+  const timestamp = Date.now().toString(36)
+  const random = Math.random().toString(36).substring(2, 8)
+  return `run_${timestamp}_${random}` as RunId
+}
+
+/**
+ * Creates a TestId from a test name or identifier.
+ *
+ * @param name - The test name or identifier
+ * @returns The name as a branded TestId
+ *
+ * @example
+ * ```typescript
+ * const testId = createTestId('my-test')
+ * // => "my-test" as TestId
+ * ```
+ */
+export function createTestId(name: string): TestId {
+  return name as TestId
+}
+
+/**
+ * Converts an existing string to a RunId.
+ * Use this when you have an ID from an external source that you know is a valid RunId.
+ *
+ * @param id - The string to convert
+ * @returns The string as a branded RunId
+ *
+ * @example
+ * ```typescript
+ * const runId = asRunId(response.runId)
+ * ```
+ */
+export function asRunId(id: string): RunId {
+  return id as RunId
+}
+
+/**
+ * Converts an existing string to a TestId.
+ * Use this when you have an ID from an external source that you know is a valid TestId.
+ *
+ * @param id - The string to convert
+ * @returns The string as a branded TestId
+ *
+ * @example
+ * ```typescript
+ * const testId = asTestId(test.id || test.name)
+ * ```
+ */
+export function asTestId(id: string): TestId {
+  return id as TestId
+}
+
+/**
+ * Type guard to check if a value is a valid RunId format.
+ * Validates the run_timestamp_random format.
+ *
+ * @param value - The value to check
+ * @returns true if the value matches the RunId format
+ *
+ * @example
+ * ```typescript
+ * if (isRunId(value)) {
+ *   // value is narrowed to RunId
+ * }
+ * ```
+ */
+export function isRunId(value: unknown): value is RunId {
+  return typeof value === 'string' && /^run_[a-z0-9]+_[a-z0-9]+$/.test(value)
+}
+
+/**
+ * Type guard to check if a value is a valid TestId.
+ * Any non-empty string is considered a valid TestId.
+ *
+ * @param value - The value to check
+ * @returns true if the value is a non-empty string
+ *
+ * @example
+ * ```typescript
+ * if (isTestId(value)) {
+ *   // value is narrowed to TestId
+ * }
+ * ```
+ */
+export function isTestId(value: unknown): value is TestId {
+  return typeof value === 'string' && value.length > 0
+}
+
+// =============================================================================
 // Test Definition Types
 // =============================================================================
 
@@ -474,7 +608,7 @@ export type Matcher =
  */
 export interface TestResult {
   /** Test case ID (from TestCase.id or TestCase.name). */
-  id: string
+  id: TestId
   /** Test name (from TestCase.name). */
   name: string
   /** Test status: 'passed', 'failed', 'skipped', or 'error'. */
@@ -545,7 +679,7 @@ export interface AssertionResult {
  */
 export interface TestRun {
   /** Unique run identifier (format: run_{timestamp}_{random}). */
-  runId: string
+  runId: RunId
   /** Run status: 'pending', 'running', 'completed', or 'failed'. */
   status: 'pending' | 'running' | 'completed' | 'failed'
   /** ISO 8601 timestamp when the run started. */
