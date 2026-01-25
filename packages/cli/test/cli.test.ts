@@ -1128,6 +1128,218 @@ describe('Help Command', () => {
 })
 
 // =============================================================================
+// Init Command Tests
+// =============================================================================
+
+import { existsSync, mkdirSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+describe('Init Command', () => {
+  let tempDir: string
+
+  beforeEach(() => {
+    // Create a unique temp directory for each test
+    tempDir = join(tmpdir(), `tests-init-${Date.now()}-${Math.random().toString(36).slice(2)}`)
+    mkdirSync(tempDir, { recursive: true })
+  })
+
+  afterEach(() => {
+    // Clean up temp directory
+    try {
+      rmSync(tempDir, { recursive: true, force: true })
+    } catch {
+      // Ignore cleanup errors
+    }
+  })
+
+  describe('Config File Creation', () => {
+    it('creates tests.do.config.ts in target directory', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      await initCommand({ targetDir: tempDir })
+
+      const configPath = join(tempDir, 'tests.do.config.ts')
+      expect(existsSync(configPath)).toBe(true)
+    })
+
+    it('config file exports default configuration object', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      await initCommand({ targetDir: tempDir })
+
+      const configPath = join(tempDir, 'tests.do.config.ts')
+      const content = readFileSync(configPath, 'utf-8')
+      expect(content).toContain('export default')
+      expect(content).toContain('TestsDoConfig')
+    })
+
+    it('config file includes test file patterns', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      await initCommand({ targetDir: tempDir })
+
+      const configPath = join(tempDir, 'tests.do.config.ts')
+      const content = readFileSync(configPath, 'utf-8')
+      expect(content).toContain('include')
+      expect(content).toContain('**/*.test.ts')
+    })
+  })
+
+  describe('Example Test File Creation', () => {
+    it('creates example.test.ts in tests directory', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      await initCommand({ targetDir: tempDir })
+
+      const testPath = join(tempDir, 'tests', 'example.test.ts')
+      expect(existsSync(testPath)).toBe(true)
+    })
+
+    it('example test file contains valid test structure', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      await initCommand({ targetDir: tempDir })
+
+      const testPath = join(tempDir, 'tests', 'example.test.ts')
+      const content = readFileSync(testPath, 'utf-8')
+      expect(content).toContain('describe')
+      expect(content).toContain('it')
+      expect(content).toContain('expect')
+    })
+
+    it('example test imports from vitest', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      await initCommand({ targetDir: tempDir })
+
+      const testPath = join(tempDir, 'tests', 'example.test.ts')
+      const content = readFileSync(testPath, 'utf-8')
+      expect(content).toContain("from 'vitest'")
+    })
+  })
+
+  describe('Existing Config Detection', () => {
+    it('detects existing vitest.config.ts', async () => {
+      const { detectExistingConfig } = await import('@dotdo/tests-cli')
+
+      // Create existing vitest config
+      writeFileSync(join(tempDir, 'vitest.config.ts'), 'export default {}')
+
+      const detected = await detectExistingConfig(tempDir)
+      expect(detected?.framework).toBe('vitest')
+      expect(detected?.configPath).toContain('vitest.config.ts')
+    })
+
+    it('detects existing jest.config.js', async () => {
+      const { detectExistingConfig } = await import('@dotdo/tests-cli')
+
+      // Create existing jest config
+      writeFileSync(join(tempDir, 'jest.config.js'), 'module.exports = {}')
+
+      const detected = await detectExistingConfig(tempDir)
+      expect(detected?.framework).toBe('jest')
+      expect(detected?.configPath).toContain('jest.config.js')
+    })
+
+    it('detects vitest in package.json devDependencies', async () => {
+      const { detectExistingConfig } = await import('@dotdo/tests-cli')
+
+      // Create package.json with vitest
+      writeFileSync(join(tempDir, 'package.json'), JSON.stringify({
+        devDependencies: { vitest: '^2.0.0' }
+      }))
+
+      const detected = await detectExistingConfig(tempDir)
+      expect(detected?.framework).toBe('vitest')
+    })
+
+    it('detects jest in package.json devDependencies', async () => {
+      const { detectExistingConfig } = await import('@dotdo/tests-cli')
+
+      // Create package.json with jest
+      writeFileSync(join(tempDir, 'package.json'), JSON.stringify({
+        devDependencies: { jest: '^29.0.0' }
+      }))
+
+      const detected = await detectExistingConfig(tempDir)
+      expect(detected?.framework).toBe('jest')
+    })
+
+    it('returns null when no existing config is found', async () => {
+      const { detectExistingConfig } = await import('@dotdo/tests-cli')
+
+      const detected = await detectExistingConfig(tempDir)
+      expect(detected).toBeNull()
+    })
+
+    it('throws error when config already exists without --force', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      // Create existing tests.do.config.ts
+      writeFileSync(join(tempDir, 'tests.do.config.ts'), 'export default {}')
+
+      await expect(initCommand({ targetDir: tempDir })).rejects.toThrow(/already exists/)
+    })
+  })
+
+  describe('Force Flag', () => {
+    it('overwrites existing config with --force', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      // Create existing config with different content
+      const existingContent = '// old config'
+      writeFileSync(join(tempDir, 'tests.do.config.ts'), existingContent)
+
+      await initCommand({ targetDir: tempDir, force: true })
+
+      const configPath = join(tempDir, 'tests.do.config.ts')
+      const newContent = readFileSync(configPath, 'utf-8')
+      expect(newContent).not.toBe(existingContent)
+      expect(newContent).toContain('TestsDoConfig')
+    })
+
+    it('overwrites existing test file with --force', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      // Create existing test file
+      mkdirSync(join(tempDir, 'tests'), { recursive: true })
+      writeFileSync(join(tempDir, 'tests', 'example.test.ts'), '// old test')
+
+      await initCommand({ targetDir: tempDir, force: true })
+
+      const testPath = join(tempDir, 'tests', 'example.test.ts')
+      const content = readFileSync(testPath, 'utf-8')
+      expect(content).toContain('describe')
+    })
+  })
+
+  describe('Return Value', () => {
+    it('returns created file paths', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      const result = await initCommand({ targetDir: tempDir })
+
+      expect(result.configPath).toContain('tests.do.config.ts')
+      expect(result.testFilePath).toContain('example.test.ts')
+      expect(result.created).toContain('tests.do.config.ts')
+      expect(result.created).toContain('example.test.ts')
+    })
+
+    it('returns detected framework info when present', async () => {
+      const { initCommand } = await import('@dotdo/tests-cli')
+
+      // Create vitest config first
+      writeFileSync(join(tempDir, 'vitest.config.ts'), 'export default {}')
+
+      const result = await initCommand({ targetDir: tempDir, force: true })
+
+      expect(result.detectedFramework).toBe('vitest')
+    })
+  })
+})
+
+// =============================================================================
 // Edge Cases and Error Handling
 // =============================================================================
 
@@ -1267,6 +1479,112 @@ describe('Edge Cases', () => {
       const output = formatJson(run)
       const parsed = JSON.parse(output)
       expect(parsed.results[0].assertions[0].path).toBe('$.data.users[0].profile.settings.notifications')
+    })
+  })
+})
+
+// =============================================================================
+// Watch Mode Tests
+// =============================================================================
+
+describe('Watch Mode', () => {
+  describe('--watch Flag Parsing', () => {
+    it('parses --watch as boolean true', () => {
+      const result = parseArgs(['./tests', '--watch'])
+      expect(result.flags['watch']).toBe(true)
+    })
+
+    it('parses -w as short flag for watch', () => {
+      const result = parseArgs(['./tests', '-w'])
+      expect(result.flags['w']).toBe(true)
+    })
+
+    it('parses --watch with other flags', () => {
+      const result = parseArgs(['./tests', '--watch', '--verbose', '--local'])
+      expect(result.flags['watch']).toBe(true)
+      expect(result.flags['verbose']).toBe(true)
+      expect(result.flags['local']).toBe(true)
+    })
+
+    it('parses --watch with target URL', () => {
+      const result = parseArgs(['./tests', '--watch', '--target=https://api.example.com'])
+      expect(result.flags['watch']).toBe(true)
+      expect(result.flags['target']).toBe('https://api.example.com')
+    })
+  })
+
+  describe('CLI Options Extraction', () => {
+    it('extracts watch option from flags', async () => {
+      const { parseArgs } = await import('@dotdo/tests-cli')
+      const args = parseArgs(['./tests', '--watch'])
+      expect(args.flags['watch']).toBe(true)
+    })
+  })
+
+  describe('Help Text', () => {
+    it('documents --watch option in help text', async () => {
+      const { getHelpText } = await import('@dotdo/tests-cli')
+      const helpText = getHelpText()
+      expect(helpText).toContain('--watch')
+      expect(helpText).toContain('Watch mode')
+    })
+  })
+})
+
+// =============================================================================
+// Watch Mode Integration Tests
+// =============================================================================
+
+describe('Watch Mode Integration', () => {
+  describe('Watch Module Exports', () => {
+    it('exports runWatch function', async () => {
+      const vitestModule = await import('@dotdo/tests-cli/vitest')
+      expect(vitestModule.runWatch).toBeDefined()
+      expect(typeof vitestModule.runWatch).toBe('function')
+    })
+
+    it('exports createWatcher function', async () => {
+      const vitestModule = await import('@dotdo/tests-cli/vitest')
+      expect(vitestModule.createWatcher).toBeDefined()
+      expect(typeof vitestModule.createWatcher).toBe('function')
+    })
+
+    it('exports stopWatch function', async () => {
+      const vitestModule = await import('@dotdo/tests-cli/vitest')
+      expect(vitestModule.stopWatch).toBeDefined()
+      expect(typeof vitestModule.stopWatch).toBe('function')
+    })
+  })
+
+  describe('Screen Clearing', () => {
+    it('exports clearScreen function', async () => {
+      const vitestModule = await import('@dotdo/tests-cli/vitest')
+      expect(vitestModule.clearScreen).toBeDefined()
+      expect(typeof vitestModule.clearScreen).toBe('function')
+    })
+  })
+})
+
+// =============================================================================
+// Graceful Shutdown Tests
+// =============================================================================
+
+describe('Graceful Shutdown', () => {
+  describe('SIGINT Handling', () => {
+    it('exports setupGracefulShutdown function', async () => {
+      const vitestModule = await import('@dotdo/tests-cli/vitest')
+      expect(vitestModule.setupGracefulShutdown).toBeDefined()
+      expect(typeof vitestModule.setupGracefulShutdown).toBe('function')
+    })
+
+    it('handles cleanup callback on shutdown', async () => {
+      const vitestModule = await import('@dotdo/tests-cli/vitest')
+      const cleanup = vi.fn()
+      const shutdown = vitestModule.setupGracefulShutdown(cleanup)
+      expect(shutdown).toBeDefined()
+      expect(typeof shutdown.cleanup).toBe('function')
+      // Clean up after test
+      shutdown.dispose()
     })
   })
 })

@@ -43,6 +43,9 @@ import {
   runRemote,
   checkRemoteAvailable,
   validateBundledCode,
+  runWatch,
+  setupGracefulShutdown,
+  clearScreen,
 } from './vitest/index.js'
 
 // Re-export formatters for external use and testing
@@ -70,6 +73,21 @@ import {
   formatTap,
   createSpinner,
 } from './formatters.js'
+
+// Re-export init command for external use and testing
+export {
+  initCommand,
+  detectExistingConfig,
+  type InitOptions,
+  type InitResult,
+  type DetectedConfig,
+  type TestsDoConfig,
+} from './commands/init.js'
+
+import {
+  initCommand,
+  detectExistingConfig,
+} from './commands/init.js'
 
 // =============================================================================
 // Types
@@ -113,6 +131,8 @@ interface CliOptions {
   format: 'console' | 'json' | 'tap'
   /** Show verbose output */
   verbose: boolean
+  /** Watch mode - re-run tests on file changes */
+  watch: boolean
   /** Force local execution (vitest) */
   local: boolean
   /** Force remote execution (worker) */
@@ -297,6 +317,7 @@ function extractOptions(flags: Record<string, string | boolean>): CliOptions {
     token: typeof flags.token === 'string' ? flags.token : undefined,
     format: (flags.format as 'console' | 'json' | 'tap') || 'console',
     verbose: flags.verbose === true,
+    watch: flags.watch === true || flags.w === true,
     local: flags.local === true,
     remote: flags.remote === true,
     target: typeof flags.target === 'string' ? flags.target : undefined,
@@ -338,14 +359,21 @@ Targets:
   <path>           Run vitest files from local path
 
 Commands:
+  init             Initialize test configuration (scaffold)
   run <url>        Run all discovered tests (legacy)
   discover <url>   List all discovered tests
   help             Show this help message
+
+Init Options:
+  --dir=PATH       Target directory (default: current directory)
+  --template=NAME  Template to use: vitest, jest (default: vitest)
+  --force          Overwrite existing configuration
 
 Options:
   --local          Force local execution (vitest)
   --remote         Force remote execution (worker)
   --target=URL     Target service URL for local tests
+  --watch, -w      Watch mode - re-run tests on file changes
   --parallel       Run tests in parallel
   --concurrency=N  Max concurrent tests (default: 5)
   --tags=a,b       Only run tests with these tags
@@ -357,6 +385,11 @@ Options:
   --verbose        Show all test details
 
 Examples:
+  # Initialize a new project
+  tests.do init
+  tests.do init --template=jest
+  tests.do init --force
+
   # Run tests from a service
   tests.do api.example.com.ai
   tests.do https://api.example.com.ai
@@ -365,6 +398,9 @@ Examples:
   tests.do ./tests
   tests.do ./tests --local
   tests.do ./tests --remote
+
+  # Watch mode for development
+  tests.do ./tests --watch
 
   # Run local tests against a remote service
   tests.do ./tests --target https://api.example.com.ai
@@ -500,6 +536,59 @@ function helpCommand(): void {
   console.log(getHelpText())
 }
 
+/**
+ * Handles the 'init' command to scaffold test configuration.
+ *
+ * @param flags - Command-line flags
+ */
+async function initCommandHandler(flags: Record<string, string | boolean>): Promise<void> {
+  const targetDir = typeof flags.dir === 'string' ? flags.dir : process.cwd()
+  const force = flags.force === true
+  const template = typeof flags.template === 'string'
+    ? (flags.template as 'vitest' | 'jest')
+    : undefined
+
+  console.log(colorize('\nInitializing tests.do configuration...', 'cyan'))
+  console.log('')
+
+  try {
+    // Detect existing configuration
+    const detected = await detectExistingConfig(targetDir)
+    if (detected) {
+      console.log(colorize(`Detected existing ${detected.framework} configuration`, 'dim'))
+    }
+
+    // Run init
+    const result = await initCommand({
+      targetDir,
+      force,
+      template,
+    })
+
+    // Report created files
+    console.log(colorize('Created files:', 'green'))
+    for (const file of result.created) {
+      console.log(`  ${colorize('\u2713', 'green')} ${file}`)
+    }
+    console.log('')
+
+    console.log(colorize('Next steps:', 'bold'))
+    console.log('  1. Review tests.do.config.ts and customize as needed')
+    console.log('  2. Write your tests in the tests/ directory')
+    console.log('  3. Run tests with: tests.do ./tests')
+    console.log('')
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('already exists')) {
+      console.error(colorize(error.message, 'red'))
+      console.error('')
+      console.error('Use --force to overwrite existing configuration.')
+      console.error('')
+      process.exit(1)
+    }
+    throw error
+  }
+}
+
 // =============================================================================
 // Vitest Commands
 // =============================================================================
@@ -556,6 +645,12 @@ async function runVitestLocal(
   files: string[],
   options: CliOptions
 ): Promise<void> {
+  // Handle watch mode
+  if (options.watch) {
+    await runVitestWatch(files, options)
+    return
+  }
+
   console.log(colorize('Running tests locally with vitest...', 'cyan'))
   console.log('')
 
@@ -596,6 +691,49 @@ async function runVitestLocal(
     if (spinner) {
       spinner.stop()
     }
+    throw error
+  }
+}
+
+/**
+ * Runs vitest files in watch mode.
+ */
+async function runVitestWatch(
+  files: string[],
+  options: CliOptions
+): Promise<void> {
+  clearScreen()
+  console.log(colorize('Starting watch mode...', 'cyan'))
+  console.log(colorize('Press Ctrl+C to stop', 'dim'))
+  console.log('')
+
+  try {
+    const watchResult = await runWatch({
+      files,
+      targetUrl: options.target,
+      parallel: options.parallel,
+      concurrency: options.concurrency,
+      timeout: options.timeout,
+      format: options.format,
+      verbose: options.verbose,
+      clearScreenOnRerun: true,
+    })
+
+    // Set up graceful shutdown
+    const shutdown = setupGracefulShutdown(async () => {
+      console.log(colorize('\nStopping watch mode...', 'yellow'))
+      await watchResult.stop()
+    })
+
+    // Keep the process alive
+    await new Promise<void>((resolve) => {
+      // This promise never resolves unless interrupted
+      process.on('exit', () => {
+        shutdown.dispose()
+        resolve()
+      })
+    })
+  } catch (error) {
     throw error
   }
 }
@@ -810,6 +948,7 @@ function showUnknownCommandError(command: string): void {
   console.error(colorize(`Error: Unknown command '${command}'`, 'red'))
   console.error('')
   console.error('Available commands:')
+  console.error('  init      Initialize test configuration')
   console.error('  run       Run all discovered tests')
   console.error('  discover  List all discovered tests')
   console.error('  help      Show help message')
@@ -848,6 +987,10 @@ async function main(): Promise<void> {
           process.exit(1)
         }
         await discoverCommand(args.positional[0], args.flags)
+        return
+
+      case 'init':
+        await initCommandHandler(args.flags)
         return
 
       case 'help':
