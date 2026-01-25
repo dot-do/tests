@@ -106,13 +106,16 @@ async function executeParallel(
   ctx: ExecutionContext
 ): Promise<TestResult[]> {
   const results: TestResult[] = []
-  const queue = [...tests]
-  const running: Promise<void>[] = []
+  // Use index-based iteration instead of shift() to avoid O(n) per dequeue
+  // This improves overall complexity from O(n^2) to O(n) for large test suites
+  let queueIndex = 0
+  // Use Set for O(1) add/delete instead of Array's O(n) indexOf/splice
+  const running = new Set<Promise<void>>()
 
-  while (queue.length > 0 || running.length > 0) {
+  while (queueIndex < tests.length || running.size > 0) {
     // Start new tests up to concurrency limit
-    while (queue.length > 0 && running.length < ctx.concurrency) {
-      const test = queue.shift()!
+    while (queueIndex < tests.length && running.size < ctx.concurrency) {
+      const test = tests[queueIndex++]
       const promise = executeTest(test, ctx)
         .then(result => {
           results.push(result)
@@ -133,14 +136,13 @@ async function executeParallel(
           })
         })
         .finally(() => {
-          const index = running.indexOf(promise)
-          if (index > -1) running.splice(index, 1)
+          running.delete(promise)
         })
-      running.push(promise)
+      running.add(promise)
     }
 
     // Wait for at least one to complete
-    if (running.length > 0) {
+    if (running.size > 0) {
       await Promise.race(running)
     }
   }
