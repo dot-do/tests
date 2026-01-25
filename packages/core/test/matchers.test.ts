@@ -1827,40 +1827,62 @@ describe('Jest/Vitest Expect API', () => {
   })
 
   describe('resolves', () => {
-    it('should work with resolved promises', async () => {
-      // Note: This is a simplified test - full implementation would need async handling
-      const promise = Promise.resolve(42)
-      const resolved = expect(promise)
-      vitestExpect(resolved.resolves).toBeDefined()
-      // Consume the promise to prevent unhandled rejection warnings
-      await promise
+    it('should resolve promise and allow toBe assertion', async () => {
+      await expect(Promise.resolve(5)).resolves.toBe(5)
     })
 
-    it('should allow chaining matchers', async () => {
-      const promise = Promise.resolve(42)
-      const chain = expect(promise).resolves
-      vitestExpect(chain.toBe).toBeDefined()
-      vitestExpect(chain.toEqual).toBeDefined()
-      await promise
+    it('should resolve promise and allow toEqual assertion', async () => {
+      await expect(Promise.resolve({ a: 1 })).resolves.toEqual({ a: 1 })
+    })
+
+    it('should fail if promise rejects when using resolves', async () => {
+      const promise = Promise.reject(new Error('fail'))
+      await vitestExpect(expect(promise).resolves.toBe(5)).rejects.toThrow()
+    })
+
+    it('should work with async/await pattern', async () => {
+      const asyncFn = async () => 42
+      await expect(asyncFn()).resolves.toBe(42)
+    })
+
+    it('should support .not modifier', async () => {
+      await expect(Promise.resolve(5)).resolves.not.toBe(10)
+    })
+
+    it('should work with complex resolved values', async () => {
+      const data = { user: { name: 'John', age: 30 }, items: [1, 2, 3] }
+      await expect(Promise.resolve(data)).resolves.toEqual(data)
     })
   })
 
   describe('rejects', () => {
-    it('should work with rejected promises', async () => {
-      // Note: This is a simplified test - full implementation would need async handling
-      const promise = Promise.reject(new Error('test'))
-      // Catch the rejection to prevent unhandled rejection
-      promise.catch(() => {})
-      const rejected = expect(promise)
-      vitestExpect(rejected.rejects).toBeDefined()
+    it('should catch rejection and allow toThrow assertion', async () => {
+      await expect(Promise.reject(new Error('fail'))).rejects.toThrow('fail')
     })
 
-    it('should allow chaining matchers', async () => {
-      const promise = Promise.reject(new Error())
-      // Catch the rejection to prevent unhandled rejection
-      promise.catch(() => {})
-      const chain = expect(promise).rejects
-      vitestExpect(chain.toThrow).toBeDefined()
+    it('should catch rejection and allow toBe on error', async () => {
+      const error = new Error('test error')
+      await expect(Promise.reject(error)).rejects.toBe(error)
+    })
+
+    it('should fail if promise resolves when using rejects', async () => {
+      const promise = Promise.resolve(5)
+      await vitestExpect(expect(promise).rejects.toThrow()).rejects.toThrow()
+    })
+
+    it('should work with async/await pattern', async () => {
+      const asyncFn = async () => {
+        throw new Error('async error')
+      }
+      await expect(asyncFn()).rejects.toThrow('async error')
+    })
+
+    it('should support .not modifier', async () => {
+      await expect(Promise.reject(new Error('actual'))).rejects.not.toThrow('different')
+    })
+
+    it('should work with toBeInstanceOf', async () => {
+      await expect(Promise.reject(new TypeError('type error'))).rejects.toBeInstanceOf(TypeError)
     })
   })
 })

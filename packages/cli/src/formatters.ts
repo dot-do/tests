@@ -425,7 +425,7 @@ export function createSpinner(message: string): {
   // Only animate if we have a TTY
   if (process.stdout.isTTY) {
     intervalId = setInterval(() => {
-      const frame = SPINNER_FRAMES[frameIndex]
+      const frame = SPINNER_FRAMES[frameIndex] ?? SPINNER_FRAMES[0] ?? ''
       process.stdout.write(`\r${colorize(frame, 'cyan', noColor)} ${currentMessage}`)
       frameIndex = (frameIndex + 1) % SPINNER_FRAMES.length
     }, 80)

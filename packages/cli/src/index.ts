@@ -230,29 +230,42 @@ export function parseArgs(args: string[]): ParsedArgs {
   let i = 0
 
   // First non-flag argument is the command
-  if (args.length > 0 && !args[0].startsWith('-')) {
-    result.command = args[0]
+  const firstArg = args[0]
+  if (args.length > 0 && firstArg !== undefined && !firstArg.startsWith('-')) {
+    result.command = firstArg
     i = 1
   }
 
   while (i < args.length) {
     const arg = args[i]
+    if (arg === undefined) {
+      i++
+      continue
+    }
 
     if (arg.startsWith('--')) {
       // Long flag: --key=value or --key value or --key (boolean)
       const [key, value] = arg.slice(2).split('=')
+      if (key === undefined) {
+        i++
+        continue
+      }
+      const nextArg = args[i + 1]
       if (value !== undefined) {
         result.flags[key] = value
-      } else if (args[i + 1] && !args[i + 1].startsWith('-')) {
-        result.flags[key] = args[++i]
+      } else if (nextArg !== undefined && !nextArg.startsWith('-')) {
+        result.flags[key] = nextArg
+        i++
       } else {
         result.flags[key] = true
       }
     } else if (arg.startsWith('-')) {
       // Short flag: -k value or -k (boolean)
       const key = arg.slice(1)
-      if (args[i + 1] && !args[i + 1].startsWith('-')) {
-        result.flags[key] = args[++i]
+      const nextArg = args[i + 1]
+      if (nextArg !== undefined && !nextArg.startsWith('-')) {
+        result.flags[key] = nextArg
+        i++
       } else {
         result.flags[key] = true
       }

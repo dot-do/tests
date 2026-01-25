@@ -149,11 +149,15 @@ function hashSync(message: Uint8Array): string {
 
     // Extend the first 16 words into the remaining 48 words
     for (let j = 16; j < 64; j++) {
+      const wj15 = W[j - 15] ?? 0
+      const wj2 = W[j - 2] ?? 0
+      const wj16 = W[j - 16] ?? 0
+      const wj7 = W[j - 7] ?? 0
       const s0 =
-        rotr(W[j - 15], 7) ^ rotr(W[j - 15], 18) ^ (W[j - 15] >>> 3)
+        rotr(wj15, 7) ^ rotr(wj15, 18) ^ (wj15 >>> 3)
       const s1 =
-        rotr(W[j - 2], 17) ^ rotr(W[j - 2], 19) ^ (W[j - 2] >>> 10)
-      W[j] = (W[j - 16] + s0 + W[j - 7] + s1) >>> 0
+        rotr(wj2, 17) ^ rotr(wj2, 19) ^ (wj2 >>> 10)
+      W[j] = (wj16 + s0 + wj7 + s1) >>> 0
     }
 
     // Initialize working variables
@@ -170,7 +174,9 @@ function hashSync(message: Uint8Array): string {
     for (let j = 0; j < 64; j++) {
       const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)
       const ch = (e & f) ^ (~e & g)
-      const temp1 = (h + S1 + ch + K[j] + W[j]) >>> 0
+      const kj = K[j] ?? 0
+      const wj = W[j] ?? 0
+      const temp1 = (h + S1 + ch + kj + wj) >>> 0
       const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)
       const maj = (a & b) ^ (a & c) ^ (b & c)
       const temp2 = (S0 + maj) >>> 0
@@ -260,15 +266,17 @@ export function generateMerkleRoot(results: TestResult[]): string {
       const right = i + 1 < hashes.length ? hashes[i + 1] : hashes[i]
 
       // Hash the concatenation of the two child hashes
-      const encoder = new TextEncoder()
-      const combined = encoder.encode(left + right)
-      nextLevel.push(hashSync(combined))
+      if (left !== undefined && right !== undefined) {
+        const encoder = new TextEncoder()
+        const combined = encoder.encode(left + right)
+        nextLevel.push(hashSync(combined))
+      }
     }
 
     hashes = nextLevel
   }
 
-  return hashes[0]
+  return hashes[0] ?? ''
 }
 
 /**
@@ -319,6 +327,9 @@ export function generateMerkleProof(
       const left = hashes[i]
       const right = i + 1 < hashes.length ? hashes[i + 1] : hashes[i]
 
+      // Skip if undefined (shouldn't happen but satisfies type checker)
+      if (left === undefined || right === undefined) continue
+
       // If this pair contains our target node, record the sibling
       if (i === currentIndex || i + 1 === currentIndex) {
         if (currentIndex % 2 === 0) {
@@ -341,7 +352,7 @@ export function generateMerkleProof(
     currentIndex = newIndex
   }
 
-  return { leaf, path, indices }
+  return { leaf: leaf ?? '', path, indices }
 }
 
 /**

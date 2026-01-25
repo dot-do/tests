@@ -574,7 +574,7 @@ async function executeCodeTest(
       const expectedLog = test.expect.logs[i]
       const actualLog = result.logs[i]
 
-      if (expectedLog.level) {
+      if (expectedLog?.level) {
         assertions.push({
           path: `$.logs[${i}].level`,
           expected: expectedLog.level,
@@ -583,7 +583,7 @@ async function executeCodeTest(
         })
       }
 
-      if (expectedLog.message) {
+      if (expectedLog?.message) {
         const msgAssertions = matchObject(
           actualLog?.message,
           expectedLog.message,

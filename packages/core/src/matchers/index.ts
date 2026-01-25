@@ -653,6 +653,7 @@ function matchObjectRecursive(
   // Check expected keys exist in actual and values match
   for (let i = 0; i < expectedKeys.length; i++) {
     const key = expectedKeys[i]
+    if (key === undefined) continue
     const newPath = `${path}.${key}`
     const expectedValue = expectedObj[key]
 
@@ -684,6 +685,7 @@ function matchObjectRecursive(
     const actualKeys = Object.keys(actualObj)
     for (let i = 0; i < actualKeys.length; i++) {
       const key = actualKeys[i]
+      if (key === undefined) continue
       if (!(key in expectedObj)) {
         results.push({
           path: `${path}.${key}`,
@@ -770,7 +772,9 @@ export function matchJsonPath(
   const entries = Object.entries(pathExpectations)
 
   for (let i = 0; i < entries.length; i++) {
-    const [jsonPath, expected] = entries[i]
+    const entry = entries[i]
+    if (!entry) continue
+    const [jsonPath, expected] = entry
     const value = getValueAtPath(actual, jsonPath)
     const result = matchValue(value, expected)
 
@@ -799,6 +803,7 @@ function getValueAtPath(obj: unknown, path: string): unknown {
     if (typeof current !== 'object') return undefined
 
     const part = parts[i]
+    if (part === undefined) return undefined
 
     if (Array.isArray(current)) {
       const index = parseInt(part, 10)
@@ -862,6 +867,39 @@ function parsePath(path: string): string[] {
 // =============================================================================
 
 /**
+ * Interface for async expect chain used with resolves/rejects.
+ * All methods return promises that can be awaited.
+ */
+export interface AsyncExpectChain<T = unknown> {
+  toBe(expected: T): Promise<void>
+  toEqual(expected: T): Promise<void>
+  toStrictEqual(expected: T): Promise<void>
+  toBeTruthy(): Promise<void>
+  toBeFalsy(): Promise<void>
+  toBeNull(): Promise<void>
+  toBeUndefined(): Promise<void>
+  toBeDefined(): Promise<void>
+  toBeNaN(): Promise<void>
+  toBeInstanceOf(cls: new (...args: any[]) => any): Promise<void>
+  toBeTypeOf(type: string): Promise<void>
+  toContain(item: unknown): Promise<void>
+  toContainEqual(item: unknown): Promise<void>
+  toHaveLength(length: number): Promise<void>
+  toHaveProperty(path: string, value?: unknown): Promise<void>
+  toMatch(pattern: string | RegExp): Promise<void>
+  toMatchObject(subset: object): Promise<void>
+  toThrow(message?: string | RegExp): Promise<void>
+  toBeGreaterThan(n: number): Promise<void>
+  toBeGreaterThanOrEqual(n: number): Promise<void>
+  toBeLessThan(n: number): Promise<void>
+  toBeLessThanOrEqual(n: number): Promise<void>
+  toBeCloseTo(n: number, digits?: number): Promise<void>
+  toStartWith(prefix: string): Promise<void>
+  toEndWith(suffix: string): Promise<void>
+  not: AsyncExpectChain<T>
+}
+
+/**
  * Interface for the expect chain, providing Jest/Vitest-compatible matchers.
  * Supports negation via `.not` and promise handling via `.resolves`/`.rejects`.
  */
@@ -891,8 +929,8 @@ export interface ExpectChain<T = unknown> {
   toBeCloseTo(n: number, digits?: number): void
   toStartWith(prefix: string): void
   toEndWith(suffix: string): void
-  resolves: ExpectChain<T>
-  rejects: ExpectChain<T>
+  resolves: AsyncExpectChain<T>
+  rejects: AsyncExpectChain<T>
   not: ExpectChain<T>
 }
 
@@ -1062,18 +1100,139 @@ export function createExpect(actual: unknown, negated = false): ExpectChain {
       assert(actual.endsWith(suffix), `Expected "${actual}" to end with "${suffix}"`)
     },
 
-    get resolves() {
-      // Return a new chain that will await the promise
-      return createExpect(actual, negated) // Simplified - full impl would await
+    get resolves(): AsyncExpectChain {
+      // Return an async chain that will await the promise and run assertions on resolved value
+      return createAsyncExpect(actual as Promise<unknown>, negated, 'resolves')
     },
 
-    get rejects() {
-      // Return a new chain for rejected promise
-      return createExpect(actual, negated) // Simplified
+    get rejects(): AsyncExpectChain {
+      // Return an async chain that will await promise rejection and run assertions on error
+      return createAsyncExpect(actual as Promise<unknown>, negated, 'rejects')
     },
 
     get not() {
       return createExpect(actual, !negated)
+    },
+  }
+}
+
+/**
+ * Creates an async expect chain for promise-based assertions.
+ * Used internally by .resolves and .rejects modifiers.
+ *
+ * @param promise - The promise to await
+ * @param negated - Whether assertions should be negated
+ * @param mode - Whether we expect the promise to resolve or reject
+ * @returns An AsyncExpectChain with async assertion methods
+ */
+function createAsyncExpect(
+  promise: Promise<unknown>,
+  negated: boolean,
+  mode: 'resolves' | 'rejects'
+): AsyncExpectChain {
+  const getResolvedValue = async (): Promise<unknown> => {
+    if (mode === 'resolves') {
+      try {
+        return await promise
+      } catch (e) {
+        throw new Error(`Expected promise to resolve, but it rejected with: ${(e as Error).message}`)
+      }
+    } else {
+      // mode === 'rejects'
+      try {
+        await promise
+        throw new Error('Expected promise to reject, but it resolved')
+      } catch (e) {
+        // If we threw our own error about promise resolving, re-throw it
+        if (e instanceof Error && e.message === 'Expected promise to reject, but it resolved') {
+          throw e
+        }
+        // Otherwise, return the rejection reason
+        return e
+      }
+    }
+  }
+
+  const makeAsyncMatcher = <Args extends unknown[]>(
+    matcherFn: (chain: ExpectChain, ...args: Args) => void
+  ): ((...args: Args) => Promise<void>) => {
+    return async (...args: Args): Promise<void> => {
+      const value = await getResolvedValue()
+      const chain = createExpect(value, negated)
+      matcherFn(chain, ...args)
+    }
+  }
+
+  // Special assert function for async matchers
+  const assert = (passed: boolean, message: string) => {
+    const result = negated ? !passed : passed
+    if (!result) {
+      throw new Error(negated ? `Expected NOT: ${message}` : message)
+    }
+  }
+
+  // Special toThrow handler for rejects mode - the value is already an error, not a function
+  const asyncToThrow = async (message?: string | RegExp): Promise<void> => {
+    const value = await getResolvedValue()
+
+    if (mode === 'rejects') {
+      // In rejects mode, value is the error itself
+      const error = value as Error
+
+      // Check if it's an Error instance - this check is never negated
+      const isError = error instanceof Error
+      if (!isError) {
+        throw new Error(`Expected an Error but got ${typeof value}`)
+      }
+
+      if (message !== undefined) {
+        const matches = typeof message === 'string'
+          ? error.message.includes(message)
+          : message.test(error.message)
+
+        // Apply negation only to the message match
+        assert(matches, `Expected error message to include "${message}" but got "${error.message}"`)
+      } else if (negated) {
+        // .not.toThrow() with no message - this should fail because we DID throw
+        throw new Error('Expected NOT: function to throw')
+      }
+      // No message and not negated - just checking that it threw, which it did
+    } else {
+      // In resolves mode, value should be a function that throws
+      const chain = createExpect(value, negated)
+      chain.toThrow(message)
+    }
+  }
+
+  return {
+    toBe: makeAsyncMatcher((chain, expected) => chain.toBe(expected)),
+    toEqual: makeAsyncMatcher((chain, expected) => chain.toEqual(expected)),
+    toStrictEqual: makeAsyncMatcher((chain, expected) => chain.toStrictEqual(expected)),
+    toBeTruthy: makeAsyncMatcher((chain) => chain.toBeTruthy()),
+    toBeFalsy: makeAsyncMatcher((chain) => chain.toBeFalsy()),
+    toBeNull: makeAsyncMatcher((chain) => chain.toBeNull()),
+    toBeUndefined: makeAsyncMatcher((chain) => chain.toBeUndefined()),
+    toBeDefined: makeAsyncMatcher((chain) => chain.toBeDefined()),
+    toBeNaN: makeAsyncMatcher((chain) => chain.toBeNaN()),
+    toBeInstanceOf: makeAsyncMatcher((chain, cls) => chain.toBeInstanceOf(cls)),
+    toBeTypeOf: makeAsyncMatcher((chain, type) => chain.toBeTypeOf(type)),
+    toContain: makeAsyncMatcher((chain, item) => chain.toContain(item)),
+    toContainEqual: makeAsyncMatcher((chain, item) => chain.toContainEqual(item)),
+    toHaveLength: makeAsyncMatcher((chain, length) => chain.toHaveLength(length)),
+    toHaveProperty: makeAsyncMatcher((chain, path, value) => chain.toHaveProperty(path, value)),
+    toMatch: makeAsyncMatcher((chain, pattern) => chain.toMatch(pattern)),
+    toMatchObject: makeAsyncMatcher((chain, subset) => chain.toMatchObject(subset)),
+    toThrow: asyncToThrow,
+    toBeGreaterThan: makeAsyncMatcher((chain, n) => chain.toBeGreaterThan(n)),
+    toBeGreaterThanOrEqual: makeAsyncMatcher((chain, n) => chain.toBeGreaterThanOrEqual(n)),
+    toBeLessThan: makeAsyncMatcher((chain, n) => chain.toBeLessThan(n)),
+    toBeLessThanOrEqual: makeAsyncMatcher((chain, n) => chain.toBeLessThanOrEqual(n)),
+    toBeCloseTo: makeAsyncMatcher((chain, n, digits) => chain.toBeCloseTo(n, digits)),
+    toStartWith: makeAsyncMatcher((chain, prefix) => chain.toStartWith(prefix)),
+    toEndWith: makeAsyncMatcher((chain, suffix) => chain.toEndWith(suffix)),
+
+    get not(): AsyncExpectChain {
+      return createAsyncExpect(promise, !negated, mode)
     },
   }
 }
