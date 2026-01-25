@@ -43,3 +43,14 @@ export {
   createTapReporter,
   type ReporterOptions,
 } from './reporter.js'
+
+export {
+  runWatch,
+  stopWatch,
+  createWatcher,
+  clearScreen,
+  setupGracefulShutdown,
+  type WatchOptions,
+  type WatchResult,
+  type ShutdownController,
+} from './watch.js'

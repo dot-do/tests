@@ -5,6 +5,7 @@
  * - RPC endpoint for test execution
  * - Durable Objects for test run persistence
  * - Deterministic, tamper-proof test validation
+ * - Rate limiting with Durable Objects
  *
  * Architecture:
  * - src/types.ts - Type definitions and interfaces
@@ -14,13 +15,7 @@
  * - src/utils.ts - Utility functions
  * - src/rpc/ - RPC request processing and handlers
  * - src/durable-objects/ - Durable Object implementations
- *
- * Rate Limiting (Future):
- * Rate limiting is not yet implemented but the structure is documented
- * in src/types.ts (RateLimitConfig interface). Recommended approach:
- * - Use Cloudflare's built-in rate limiting via wrangler.toml for simple cases
- * - Or implement using a Durable Object for distributed state
- * - Consider sliding window algorithm for smoother limiting
+ * - src/middleware/ - Auth and rate limiting middleware
  */
 
 // =============================================================================
@@ -39,7 +34,7 @@ export type {
 } from './types'
 
 // Re-export the Durable Object classes
-export { TestRunDO, IndexDO } from './durable-objects'
+export { TestRunDO, IndexDO, RateLimitDO } from './durable-objects'
 
 // =============================================================================
 // Imports
@@ -49,7 +44,15 @@ import type { Env } from './types'
 import { handleRpcRequest } from './rpc'
 import { handleCorsPreflightRequest, getCorsHeaders, jsonResponse } from './cors'
 import { getPathname } from './utils'
-import { authenticate, isPublicPath, createUnauthorizedResponse } from './middleware'
+import {
+  authenticate,
+  isPublicPath,
+  createUnauthorizedResponse,
+  checkRateLimit,
+  isRateLimitExempt,
+  createRateLimitResponse,
+  addRateLimitHeaders,
+} from './middleware'
 
 // =============================================================================
 // Service Information
@@ -90,14 +93,37 @@ export default {
 
     try {
       // Check authentication for non-public paths
+      let isAuthenticated = false
       if (!isPublicPath(pathname)) {
         const authResult = authenticate(request, env)
         if (!authResult.authenticated) {
           return createUnauthorizedResponse(authResult.error || 'Unauthorized')
         }
+        isAuthenticated = true
       }
 
-      // Route handling
+      // Check rate limiting for non-exempt paths
+      if (!isRateLimitExempt(pathname) && env.RATE_LIMIT) {
+        // For RPC requests, we need to peek at the method to determine limits
+        let method: string | undefined
+        if ((pathname === '/rpc' || pathname === '/qa') && request.method === 'POST') {
+          method = await extractRpcMethod(request)
+        }
+
+        const rateLimitResult = await checkRateLimit(request, env, isAuthenticated, method)
+
+        if (rateLimitResult) {
+          if (!rateLimitResult.allowed) {
+            return createRateLimitResponse(rateLimitResult)
+          }
+
+          // If allowed, route the request but add rate limit headers to response
+          const response = await routeRequest(request.clone(), env, pathname, corsHeaders)
+          return addRateLimitHeaders(response, rateLimitResult)
+        }
+      }
+
+      // Route handling (without rate limit headers if rate limiting not configured)
       return await routeRequest(request, env, pathname, corsHeaders)
     } catch (error) {
       // Global error handler - ensures CORS headers on all error responses
@@ -107,6 +133,31 @@ export default {
       )
     }
   },
+}
+
+/**
+ * Extract the RPC method from a request body without consuming the stream.
+ * Returns undefined if the method cannot be determined.
+ */
+async function extractRpcMethod(request: Request): Promise<string | undefined> {
+  try {
+    const cloned = request.clone()
+    const body = (await cloned.json()) as unknown
+
+    // Handle single request
+    if (body && typeof body === 'object' && !Array.isArray(body)) {
+      return (body as Record<string, unknown>).method as string | undefined
+    }
+
+    // Handle batch request - use the first method
+    if (Array.isArray(body) && body.length > 0 && body[0]) {
+      return (body[0] as Record<string, unknown>).method as string | undefined
+    }
+  } catch {
+    // If we can't parse, just return undefined
+  }
+
+  return undefined
 }
 
 // =============================================================================

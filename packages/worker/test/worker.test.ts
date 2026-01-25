@@ -1380,62 +1380,553 @@ describe('Validation (tests.validate)', () => {
 })
 
 // =============================================================================
-// Future Features Tests (These tests should FAIL - TDD style)
+// Rate Limiting Tests
 // =============================================================================
 
-describe.skip('Future Features - Rate Limiting (NOT IMPLEMENTED)', () => {
+describe('Rate Limiting', () => {
+  function createMockEnvWithRateLimit() {
+    return {
+      TEST_RUNS: createMockDurableObjectNamespace(),
+      RUN_INDEX: createMockDurableObjectNamespace(),
+      AI_EVALUATE: undefined,
+      RATE_LIMIT: createMockDurableObjectNamespace(),
+    }
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  describe('When rate limit is exceeded', () => {
+    it('returns 429 when rate limit exceeded', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      // Mock rate limiter to return exceeded
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: false,
+          remaining: 0,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(429)
+      const json = (await response.json()) as { error: string }
+      expect(json.error).toContain('rate limit')
+    })
+
+    it('includes Retry-After header when rate limited', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+      const resetTime = Math.floor(Date.now() / 1000) + 60
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: false,
+          remaining: 0,
+          reset: resetTime,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(429)
+      expect(response.headers.get('Retry-After')).toBeDefined()
+      expect(parseInt(response.headers.get('Retry-After')!, 10)).toBeGreaterThan(0)
+    })
+
+    it('includes X-RateLimit headers in response', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: false,
+          remaining: 0,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.headers.get('X-RateLimit-Limit')).toBe('100')
+      expect(response.headers.get('X-RateLimit-Remaining')).toBe('0')
+      expect(response.headers.get('X-RateLimit-Reset')).toBeDefined()
+    })
+
+    it('includes CORS headers on 429 response', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: false,
+          remaining: 0,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(429)
+      expect(response.headers.get('Access-Control-Allow-Origin')).toBe('*')
+    })
+  })
+
+  describe('When rate limit is not exceeded', () => {
+    it('allows request and includes rate limit headers', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: true,
+          remaining: 99,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      expect(response.headers.get('X-RateLimit-Limit')).toBe('100')
+      expect(response.headers.get('X-RateLimit-Remaining')).toBe('99')
+    })
+  })
+
+  describe('Rate limit key generation', () => {
+    it('tracks requests per IP address', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: true,
+          remaining: 99,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '10.0.0.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      await worker.fetch(request, mockEnv as any)
+
+      // Verify the rate limiter was called with the correct key (IP-based)
+      expect(mockEnv.RATE_LIMIT.idFromName).toHaveBeenCalledWith(expect.stringContaining('10.0.0.1'))
+    })
+
+    it('tracks requests per auth token when authenticated', async () => {
+      const mockEnv = {
+        ...createMockEnvWithRateLimit(),
+        AUTH_SECRET: 'test-secret',
+      }
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: true,
+          remaining: 99,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer test-secret',
+          'CF-Connecting-IP': '10.0.0.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      await worker.fetch(request, mockEnv as any)
+
+      // When authenticated, should use token-based key (hashed)
+      expect(mockEnv.RATE_LIMIT.idFromName).toHaveBeenCalledWith(expect.stringContaining('token:'))
+    })
+  })
+
+  describe('Different rate limits for different endpoints', () => {
+    it('applies stricter limits to write endpoints', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      // Return different limits based on the endpoint
+      mockRateLimitStub.fetch.mockImplementation(async (req: Request) => {
+        const url = new URL(req.url)
+        const endpoint = url.searchParams.get('endpoint')
+
+        if (endpoint === 'tests.run' || endpoint === 'tests.batch') {
+          return new Response(JSON.stringify({
+            allowed: true,
+            remaining: 9, // Lower limit for write endpoints
+            reset: Math.floor(Date.now() / 1000) + 60,
+            limit: 10,
+          }))
+        }
+
+        return new Response(JSON.stringify({
+          allowed: true,
+          remaining: 99,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      })
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      // Request to write endpoint
+      const writeRequest = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.run',
+          params: {},
+        }),
+      })
+
+      // Set up DO stub for tests.run
+      const mockTestRunStub = createMockDurableObjectStub()
+      mockTestRunStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({ runId: 'test-run-id', status: 'completed', results: [] }))
+      )
+      mockEnv.TEST_RUNS.get.mockReturnValue(mockTestRunStub)
+
+      const { default: worker } = await import('../src/index')
+      const writeResponse = await worker.fetch(writeRequest, mockEnv as any)
+
+      expect(writeResponse.status).toBe(200)
+      expect(writeResponse.headers.get('X-RateLimit-Limit')).toBe('10')
+    })
+
+    it('allows higher limits for read endpoints', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: true,
+          remaining: 99,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const readRequest = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const readResponse = await worker.fetch(readRequest, mockEnv as any)
+
+      expect(readResponse.status).toBe(200)
+      expect(readResponse.headers.get('X-RateLimit-Limit')).toBe('100')
+    })
+  })
+
+  describe('Public endpoints bypass rate limiting', () => {
+    it('does not rate limit /health endpoint', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      // Even if rate limiter would deny, health should work
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: false,
+          remaining: 0,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/health', {
+        method: 'GET',
+        headers: { 'CF-Connecting-IP': '192.168.1.1' },
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+    })
+
+    it('does not rate limit landing page', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockResolvedValue(
+        new Response(JSON.stringify({
+          allowed: false,
+          remaining: 0,
+          reset: Math.floor(Date.now() / 1000) + 60,
+          limit: 100,
+        }))
+      )
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/', {
+        method: 'GET',
+        headers: { 'CF-Connecting-IP': '192.168.1.1' },
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+    })
+  })
+
+  describe('Rate limiter graceful degradation', () => {
+    it('allows requests when rate limit DO is unavailable', async () => {
+      const mockEnv = createMockEnvWithRateLimit()
+
+      // Simulate DO failure
+      const mockRateLimitStub = createMockDurableObjectStub()
+      mockRateLimitStub.fetch.mockRejectedValue(new Error('DO unavailable'))
+      mockEnv.RATE_LIMIT.get.mockReturnValue(mockRateLimitStub)
+
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'CF-Connecting-IP': '192.168.1.1',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      // Should still process request (fail open)
+      expect(response.status).toBe(200)
+    })
+  })
+})
+
+// =============================================================================
+// RateLimitDO Durable Object Tests
+// =============================================================================
+
+describe('RateLimitDO (Durable Object)', () => {
+  let mockState: MockDurableObjectState
   let mockEnv: ReturnType<typeof createMockEnv>
 
   beforeEach(() => {
+    mockState = createMockDurableObjectState()
     mockEnv = createMockEnv()
     vi.clearAllMocks()
   })
 
-  it('returns 429 when rate limit exceeded', async () => {
-    const { default: worker } = await import('../src/index')
+  it('tracks request count in sliding window', async () => {
+    const { RateLimitDO } = await import('../src/index')
+    const durableObject = new RateLimitDO(mockState as unknown as DurableObjectState, mockEnv as any)
 
-    // Make 100+ requests in quick succession
-    const requests = Array.from({ length: 101 }, (_, i) =>
-      new Request('https://tests.do/rpc', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          jsonrpc: '2.0',
-          id: i,
-          method: 'tests.discover',
-        }),
-      })
-    )
-
-    const responses = await Promise.all(
-      requests.map((req) => worker.fetch(req, mockEnv as any))
-    )
-
-    // At least one response should be rate limited
-    const rateLimited = responses.filter((r) => r.status === 429)
-    expect(rateLimited.length).toBeGreaterThan(0)
-  })
-
-  it('includes Retry-After header when rate limited', async () => {
-    const request = new Request('https://tests.do/rpc', {
+    const request = new Request('http://internal/check?windowMs=60000&maxRequests=100', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Simulate-Rate-Limit': 'true',
-      },
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id: 1,
-        method: 'tests.discover',
-      }),
     })
 
-    const { default: worker } = await import('../src/index')
-    const response = await worker.fetch(request, mockEnv as any)
+    const response = await durableObject.fetch(request)
+    const json = (await response.json()) as { allowed: boolean; remaining: number; limit: number; reset: number }
 
-    if (response.status === 429) {
-      expect(response.headers.get('Retry-After')).toBeDefined()
-    }
+    expect(response.status).toBe(200)
+    expect(json.allowed).toBe(true)
+    expect(json.remaining).toBe(99)
+    expect(json.limit).toBe(100)
+    expect(json.reset).toBeGreaterThan(Math.floor(Date.now() / 1000))
+  })
+
+  it('denies request when limit exceeded', async () => {
+    // Pre-populate storage with requests at the limit
+    const now = Date.now()
+    const timestamps = Array.from({ length: 100 }, (_, i) => now - i * 100)
+    mockState.storage.get.mockResolvedValue(timestamps)
+
+    const { RateLimitDO } = await import('../src/index')
+    const durableObject = new RateLimitDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/check?windowMs=60000&maxRequests=100', {
+      method: 'POST',
+    })
+
+    const response = await durableObject.fetch(request)
+    const json = (await response.json()) as { allowed: boolean; remaining: number }
+
+    expect(json.allowed).toBe(false)
+    expect(json.remaining).toBe(0)
+  })
+
+  it('resets after window expires', async () => {
+    // Pre-populate with old timestamps outside the window
+    const oldTimestamp = Date.now() - 120000 // 2 minutes ago
+    const timestamps = Array.from({ length: 100 }, () => oldTimestamp)
+    mockState.storage.get.mockResolvedValue(timestamps)
+
+    const { RateLimitDO } = await import('../src/index')
+    const durableObject = new RateLimitDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/check?windowMs=60000&maxRequests=100', {
+      method: 'POST',
+    })
+
+    const response = await durableObject.fetch(request)
+    const json = (await response.json()) as { allowed: boolean; remaining: number }
+
+    // Old timestamps should be pruned, so request should be allowed
+    expect(json.allowed).toBe(true)
+    expect(json.remaining).toBe(99)
+  })
+
+  it('handles /reset endpoint to clear rate limit', async () => {
+    mockState.storage.get.mockResolvedValue([Date.now()])
+
+    const { RateLimitDO } = await import('../src/index')
+    const durableObject = new RateLimitDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/reset', {
+      method: 'POST',
+    })
+
+    const response = await durableObject.fetch(request)
+
+    expect(response.status).toBe(200)
+    expect(mockState.storage.delete).toHaveBeenCalledWith('timestamps')
+  })
+
+  it('returns 404 for unknown paths', async () => {
+    const { RateLimitDO } = await import('../src/index')
+    const durableObject = new RateLimitDO(mockState as unknown as DurableObjectState, mockEnv as any)
+
+    const request = new Request('http://internal/unknown', {
+      method: 'GET',
+    })
+
+    const response = await durableObject.fetch(request)
+
+    expect(response.status).toBe(404)
   })
 })
 

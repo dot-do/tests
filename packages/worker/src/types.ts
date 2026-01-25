@@ -15,8 +15,8 @@ export interface Env {
   AI_EVALUATE?: AiEvaluateBinding
   /** Secret for authenticating requests. When set, all non-public endpoints require auth. */
   AUTH_SECRET?: string
-  // Future: Rate limiting configuration
-  // RATE_LIMIT_KV?: KVNamespace
+  /** Rate limiting Durable Object for distributed rate limiting */
+  RATE_LIMIT?: DurableObjectNamespace
 }
 
 // =============================================================================
