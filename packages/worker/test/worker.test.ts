@@ -264,6 +264,175 @@ describe('RPC Endpoint (/rpc)', () => {
     })
   })
 
+  describe('JSON-RPC Request Validation', () => {
+    it('rejects request without jsonrpc: "2.0" field', async () => {
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          // missing jsonrpc field
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      expect(json.error).toBeDefined()
+      expect(json.error?.code).toBe(-32600) // Invalid Request
+      expect(json.error?.message).toContain('Invalid Request')
+    })
+
+    it('rejects request with wrong jsonrpc version', async () => {
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '1.0', // wrong version
+          id: 1,
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      expect(json.error).toBeDefined()
+      expect(json.error?.code).toBe(-32600) // Invalid Request
+      expect(json.error?.message).toContain('Invalid Request')
+    })
+
+    it('rejects request without method field', async () => {
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          // missing method field
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      expect(json.error).toBeDefined()
+      expect(json.error?.code).toBe(-32600) // Invalid Request
+      expect(json.error?.message).toContain('Invalid Request')
+    })
+
+    it('rejects request with non-string method', async () => {
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 123, // method must be a string
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      expect(json.error).toBeDefined()
+      expect(json.error?.code).toBe(-32600) // Invalid Request
+      expect(json.error?.message).toContain('Invalid Request')
+    })
+
+    it('handles missing id gracefully (notifications)', async () => {
+      // Per JSON-RPC 2.0 spec, requests without id are "notifications"
+      // and should not receive a response. However, for API compatibility,
+      // we may still process them but use null as the id.
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          // no id field - this is a notification
+          method: 'tests.discover',
+        }),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      // Notifications can either:
+      // 1. Return no response body (strict spec)
+      // 2. Return response with null id (practical implementation)
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      // Should still process successfully or use null for id
+      expect(json.id === null || json.id === undefined || json.result !== undefined).toBe(true)
+    })
+
+    it('validates batch request array elements', async () => {
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify([
+          { jsonrpc: '2.0', id: 1, method: 'tests.discover' }, // valid
+          { jsonrpc: '1.0', id: 2, method: 'tests.discover' }, // invalid version
+          { id: 3, method: 'tests.discover' }, // missing jsonrpc
+          { jsonrpc: '2.0', id: 4 }, // missing method
+        ]),
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse[]
+      expect(Array.isArray(json)).toBe(true)
+      expect(json).toHaveLength(4)
+
+      // First request should succeed
+      expect(json[0].id).toBe(1)
+      expect(json[0].error).toBeUndefined()
+      expect(json[0].result).toBeDefined()
+
+      // Second request should fail with Invalid Request
+      expect(json[1].id).toBe(2)
+      expect(json[1].error).toBeDefined()
+      expect(json[1].error?.code).toBe(-32600)
+
+      // Third request should fail with Invalid Request
+      expect(json[2].id).toBe(3)
+      expect(json[2].error).toBeDefined()
+      expect(json[2].error?.code).toBe(-32600)
+
+      // Fourth request should fail with Invalid Request
+      expect(json[3].id).toBe(4)
+      expect(json[3].error).toBeDefined()
+      expect(json[3].error?.code).toBe(-32600)
+    })
+
+    it('rejects empty batch request', async () => {
+      const request = new Request('https://tests.do/rpc', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify([]), // empty array
+      })
+
+      const { default: worker } = await import('../src/index')
+      const response = await worker.fetch(request, mockEnv as any)
+
+      expect(response.status).toBe(200)
+      const json = (await response.json()) as RpcResponse
+      expect(json.error).toBeDefined()
+      expect(json.error?.code).toBe(-32600) // Invalid Request
+    })
+  })
+
   describe('Method Dispatching', () => {
     it('dispatches tests.run correctly', async () => {
       const mockStub = createMockDurableObjectStub()

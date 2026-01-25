@@ -14,6 +14,7 @@ export function validateTests(tests: TestCase[]): TestsValidateResult {
 
   for (let i = 0; i < tests.length; i++) {
     const test = tests[i]
+    if (!test) continue
     const prefix = `tests[${i}]`
 
     // Validate name is present
