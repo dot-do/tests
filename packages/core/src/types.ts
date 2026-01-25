@@ -862,6 +862,13 @@ export function isPatternMatcher(v: unknown): v is PatternMatcher {
 
 /**
  * Type guard to check if a value is a FormatMatcher.
+ *
+ * @example
+ * ```typescript
+ * if (isFormatMatcher(value)) {
+ *   console.log(value.format)  // TypeScript knows value is FormatMatcher
+ * }
+ * ```
  */
 export function isFormatMatcher(v: unknown): v is FormatMatcher {
   return typeof v === 'object' && v !== null && 'format' in v
@@ -869,6 +876,14 @@ export function isFormatMatcher(v: unknown): v is FormatMatcher {
 
 /**
  * Type guard to check if a value is a RangeMatcher.
+ *
+ * @example
+ * ```typescript
+ * if (isRangeMatcher(value)) {
+ *   // TypeScript knows value is RangeMatcher with gte/gt/lte/lt properties
+ *   if (value.gte !== undefined) console.log('min:', value.gte)
+ * }
+ * ```
  */
 export function isRangeMatcher(v: unknown): v is RangeMatcher {
   return typeof v === 'object' && v !== null && ('gte' in v || 'gt' in v || 'lte' in v || 'lt' in v)
@@ -876,6 +891,14 @@ export function isRangeMatcher(v: unknown): v is RangeMatcher {
 
 /**
  * Type guard to check if a value is a LengthMatcher.
+ *
+ * @example
+ * ```typescript
+ * if (isLengthMatcher(value)) {
+ *   // TypeScript knows value is LengthMatcher
+ *   if (value.minLength !== undefined) console.log('min length:', value.minLength)
+ * }
+ * ```
  */
 export function isLengthMatcher(v: unknown): v is LengthMatcher {
   return typeof v === 'object' && v !== null && !Array.isArray(v) && ('length' in v || 'minLength' in v || 'maxLength' in v)
@@ -883,6 +906,14 @@ export function isLengthMatcher(v: unknown): v is LengthMatcher {
 
 /**
  * Type guard to check if a value is an EnumMatcher.
+ *
+ * @example
+ * ```typescript
+ * if (isEnumMatcher(value)) {
+ *   // TypeScript knows value is EnumMatcher with oneOf array
+ *   console.log('allowed values:', value.oneOf)
+ * }
+ * ```
  */
 export function isEnumMatcher(v: unknown): v is EnumMatcher {
   return typeof v === 'object' && v !== null && 'oneOf' in v && Array.isArray((v as EnumMatcher).oneOf)
@@ -890,6 +921,14 @@ export function isEnumMatcher(v: unknown): v is EnumMatcher {
 
 /**
  * Type guard to check if a value is an OptionalMatcher.
+ *
+ * @example
+ * ```typescript
+ * if (isOptionalMatcher(value)) {
+ *   // TypeScript knows value is OptionalMatcher (field is optional)
+ *   console.log('field is optional')
+ * }
+ * ```
  */
 export function isOptionalMatcher(v: unknown): v is OptionalMatcher {
   return typeof v === 'object' && v !== null && 'optional' in v && (v as OptionalMatcher).optional === true
